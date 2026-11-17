@@ -16,6 +16,7 @@ from unittest.mock import patch
 from paths import ROOT, BUILD, SUPPORT, EXAMPLE
 sys.path.insert(0, str(ROOT / 'tools'))
 import commission as c
+from fixtures import nonmain
 
 
 class CommissionTests(unittest.TestCase):
@@ -30,9 +31,15 @@ class CommissionTests(unittest.TestCase):
         factory = bytearray(b'\xff' * 128)
         struct.pack_into('<I', factory, 0x18, 0x40801200)
         self.original = {'main.bin': b'\xff' * 0x80000, 'data.bin': b'\xff' * 0x4000,
-                         'nonmain.bin': schema.ljust(2048, b'\xff'), 'factory.bin': bytes(factory)}
+                         'nonmain.bin': nonmain(schema), 'factory.bin': bytes(factory)}
+        self.original['main.blank'] = b'\x01' * 65536
+        self.original['data.blank'] = b'\x01' * 2048
+        nmap = bytearray(b'\x01' * 256)
+        nmap[:23] = bytes(23)
+        nmap[32:43] = bytes(11)
+        self.original['nonmain.blank'] = bytes(nmap)
         self.board = json.loads((EXAMPLE / 'board/commission.json').read_text())
-        self.info = {'board': self.board, 'probe': '822001368', 'secstatus': 4, 'blank_status': [3] * 256,
+        self.info = {'format': 2, 'board': self.board, 'probe': '822001368', 'secstatus': 4, 'blank_status': [3] * 256,
                      'files': {n: c.sha(v) for n, v in self.original.items()}}
         self.save_snapshot()
 
@@ -103,6 +110,33 @@ class CommissionTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 1)
         self.assertIn('partial log detail', (directory / 'jlink.log').read_text())
 
+    def test_factory_status_one_is_read_only_valid_input(self):
+        self.info['secstatus'] = 1
+        self.save_snapshot()
+        self.make_plan()
+        self.assertEqual(c.load_plan(self.output)[0]['node'], 1)
+
+    def test_programmed_ff_main_is_not_a_fresh_board(self):
+        self.original['main.blank'] = b'\0' + self.original['main.blank'][1:]
+        self.save_snapshot()
+        with self.assertRaisesRegex(ValueError, 'not empty'):
+            self.make_plan()
+
+    def test_old_raw_snapshot_is_rejected(self):
+        self.info.pop('format')
+        self.save_snapshot()
+        with self.assertRaisesRegex(ValueError, 'blank-aware'):
+            self.make_plan()
+
+    def test_bad_bsl_crc_stops_before_plan_creation(self):
+        data = bytearray(self.original['nonmain.bin'])
+        data[0x108] ^= 1
+        self.original['nonmain.bin'] = bytes(data)
+        self.save_snapshot()
+        with self.assertRaisesRegex(ValueError, 'BSL'):
+            self.make_plan()
+        self.assertFalse(self.output.exists())
+
     def test_exact_scope_and_initial_record(self):
         approval = self.make_plan()
         manifest, states = c.load_plan(self.output, approval)
@@ -126,6 +160,7 @@ class CommissionTests(unittest.TestCase):
 
     def test_rejects_working_board_before_creating_plan(self):
         self.original['main.bin'] = b'\0' + self.original['main.bin'][1:]
+        self.original['main.blank'] = b'\0' + self.original['main.blank'][1:]
         self.save_snapshot()
         with self.assertRaisesRegex(ValueError, 'not empty'):
             self.make_plan()
@@ -133,8 +168,11 @@ class CommissionTests(unittest.TestCase):
 
     def test_all_ones_with_programmed_ecc_is_rejected(self):
         self.info['blank_status'][8] = 0x21
+        mask = bytearray(self.original['data.blank'])
+        mask[0x3800 // 8 + 8] = 0
+        self.original['data.blank'] = bytes(mask)
         self.save_snapshot()
-        with self.assertRaisesRegex(ValueError, 'ECC occupancy'):
+        with self.assertRaisesRegex(ValueError, 'Journal'):
             self.make_plan()
 
     def test_rejects_wrong_geometry_mapping_and_journal(self):
@@ -147,6 +185,7 @@ class CommissionTests(unittest.TestCase):
                     self.info['secstatus'] = 0x1405
                 else:
                     self.original['data.bin'] = b'\xff' * 0x3800 + bytes(2048)
+                    self.original['data.blank'] = b'\x01' * (0x3800 // 8) + bytes(256)
                 self.save_snapshot()
                 with self.assertRaises(ValueError):
                     self.make_plan()
@@ -203,10 +242,13 @@ class CommissionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.check_log(log, 8)
         c.check_log('Verify successful.\n' * 8, 8)
-        with self.assertRaises(ValueError):
-            c.blank_status('400CE3D0 = 00000003\n' * 255)
-        with self.assertRaises(ValueError):
-            c.blank_status('400CE3D0 = 00000001\n' * 256)
+        map_path = self.snapshot / 'main.blank'
+        map_path.write_bytes(b'\x01')
+        with self.assertRaisesRegex(ValueError, 'blank map'):
+            c.read_regions(self.snapshot)
+        map_path.write_bytes(b'\x02' * 65536)
+        with self.assertRaisesRegex(ValueError, 'blank map'):
+            c.read_regions(self.snapshot)
         with self.assertRaises(ValueError):
             c.check_blank([0x21] * 256, True)
 
@@ -225,50 +267,54 @@ class CommissionTests(unittest.TestCase):
         hardware = dict(self.original)
         writes = []
 
-        def inspect(probe, directory, board):
-            directory.mkdir(parents=True)
-            for name, data in hardware.items():
-                (directory / name).write_bytes(data)
-            (directory / 'secstatus.bin').write_bytes(struct.pack('<I', 4))
-            (directory / 'dhcsr.bin').write_bytes(struct.pack('<I', 0x30003))
-            occupied = hardware['data.bin'][0x3800:0x3840] != b'\xff' * 64
-            statuses = [0x21] * 8 + [3] * 248 if occupied else [3] * 256
-            if fault == 'padding-ecc' and occupied:
-                statuses[8] = 0x21
-            c.write_json(directory / 'snapshot.json', {'secstatus': 4, 'blank_status': statuses})
+        def locate(address):
+            if address < 0x80000:
+                return 'main.bin', address
+            if 0x41d00000 <= address < 0x41d04000:
+                return 'data.bin', address - 0x41d00000
+            self.assertTrue(0x41c00000 <= address < 0x41c00800)
+            return 'nonmain.bin', address - 0x41c00000
 
-        def runner(probe, directory, commands, script, verifies):
+        def runner(probe, directory, commands, script, verifies=0):
+            if commands == ['ShowHWStatus']:
+                if fault == 'voltage':
+                    raise ValueError('Bad VTref')
+                return 'probe OK'
             self.assertLess(commands.index('exec SetEnableMemCache = 0'), commands.index('connect'))
             self.assertEqual(commands.count('r'), 1)
             self.assertNotIn('g', commands)
             self.assertFalse(any(re.match(r'(?i)erase|w[1248] ', cmd) for cmd in commands))
-            loads = [cmd for cmd in commands if cmd.startswith('loadfile')]
-            self.assertEqual(len(loads), 1)
-            self.assertEqual(verifies, 8)
+            self.assertEqual(sum(cmd.startswith('loadfile') for cmd in commands), 1)
+            self.assertEqual(verifies, 1)
+            # Models the actual callbacks; the script itself is exercised in
+            # test_jlink_flash.py with changing blank reads and real file I/O.
+            self.assertEqual(c.read_regions(directory / 'expected-before'), hardware)
             for command in commands:
                 parts = shlex.split(command)
-                if parts[0] == 'verifybin':
-                    address = int(parts[2], 16)
-                    region = next(name for name, (base, _) in c.REGIONS.items() if base == address)
-                    self.assertEqual(Path(parts[1]).read_bytes(), hardware[region])
-                elif parts[0] == 'loadfile':
+                if parts[0] == 'loadfile':
                     self.assertEqual(parts[3], 'noreset')
                     address = int(parts[2], 16)
                     data = Path(parts[1]).read_bytes()
-                    if address < 0x80000:
-                        region, offset = 'main.bin', address
-                    elif address == c.JOURNAL:
-                        region, offset = 'data.bin', 0x3800
-                        self.assertEqual(len(data), 64)
-                    else:
-                        self.assertEqual(address, 0x41c00000)
-                        region, offset = 'nonmain.bin', 0
+                    region, offset = locate(address)
                     updated = bytearray(hardware[region])
                     updated[offset:offset + len(data)] = data
                     hardware[region] = bytes(updated)
+                    mask = bytearray(hardware[c.map_name(region)])
+                    mask[offset // 8:(offset + len(data) + 7) // 8] = bytes((len(data) + 7) // 8)
+                    hardware[c.map_name(region)] = bytes(mask)
                     writes.append(address)
                     if fault == 'unexpected-write' and len(writes) == 1:
                         hardware['data.bin'] = b'\0' + hardware['data.bin'][1:]
+                        hardware['data.blank'] = b'\0' + hardware['data.blank'][1:]
+                    if fault == 'padding-ecc' and address == c.JOURNAL:
+                        mask = bytearray(hardware['data.blank'])
+                        mask[0x3840 // 8] = 0
+                        hardware['data.blank'] = bytes(mask)
+                    self.assertEqual(c.read_regions(directory / 'expected-after'), hardware)
+                elif parts[0] == 'verifybin':
+                    region, offset = locate(int(parts[2], 16))
+                    data = Path(parts[1]).read_bytes()
+                    self.assertEqual(data, hardware[region][offset:offset + len(data)])
                 elif parts[0] == 'savebin':
                     address = int(parts[2], 16)
                     if address == 0x400b2048:
@@ -276,11 +322,12 @@ class CommissionTests(unittest.TestCase):
                     elif address == 0xe000edf0:
                         data = struct.pack('<I', 0x30003)
                     else:
-                        region = next(name for name, (base, _) in c.REGIONS.items() if base == address)
-                        data = hardware[region]
+                        region, offset = locate(address)
+                        data = hardware[region][offset:offset + int(parts[3], 16)]
                     Path(parts[1]).write_bytes(data)
+            return 'PRESERVATION BEFORE OK\nPRESERVATION AFTER OK\n'
 
-        with patch.object(c, 'inspect', side_effect=inspect), patch.object(c, 'run_jlink', side_effect=runner):
+        with patch.object(c, 'run_jlink', side_effect=runner):
             with contextlib.redirect_stdout(io.StringIO()):
                 if fault:
                     with self.assertRaises((ValueError, AssertionError)):
@@ -288,6 +335,10 @@ class CommissionTests(unittest.TestCase):
                 else:
                     c.program(self.output, '822001368', approval, True)
         return writes, hardware
+
+    def test_bad_probe_voltage_prevents_any_target_download(self):
+        writes, _ = self.simulate_program('voltage')
+        self.assertEqual(writes, [])
 
     def test_full_staged_program_verifies_before_advancing(self):
         writes, hardware = self.simulate_program()

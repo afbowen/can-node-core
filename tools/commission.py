@@ -25,7 +25,8 @@ STAGES = [('lower-csc', 'boot.bin', 0), ('upper-csc', 'boot.bin', BANK),
           ('journal', 'journal-record.bin', JOURNAL),
           ('nonmain', 'nonmain-proposed.bin', 0x41C00000)]
 HELPERS = [ROOT / 'commission.py', SUPPORT / 'reset_halt.JLinkScript',
-           SUPPORT / 'flash_guard.JLinkScript', SUPPORT / 'debug_attach.JLinkScript']
+           SUPPORT / 'flash_guard.JLinkScript', SUPPORT / 'debug_attach.JLinkScript',
+           SUPPORT / 'flash_verify.JLinkScript']
 
 
 def sha(data):
@@ -45,6 +46,10 @@ def patch_nonmain(original, schema):
             raise ValueError(f'Unexpected existing boot/debug policy at offset {offset:#x}; review manually')
     if original[12:20] != bytes([255]) * 8 or original[176:180] != bytes([255]) * 4:
         raise ValueError('Existing main-flash static protection needs separate review')
+    bsl = original[0x100:0x158]
+    if struct.unpack_from('<I', bsl)[0] != 0x04000000 or \
+            struct.unpack_from('<I', bsl, 84)[0] != (zlib.crc32(bsl[:84]) ^ 0xffffffff):
+        raise ValueError('Original BSL signature/CRC is invalid; never provision it')
     patched = bytearray(original)
     struct.pack_into('<HH', patched, CSC_OFFSET, 0xffff, 0xffff)
     struct.pack_into('<I', patched, BCR_CRC, zlib.crc32(patched[:BCR_CRC]) ^ 0xffffffff)
@@ -101,10 +106,14 @@ def write_json(path, value):
 
 
 def quoted(path):
-    text = str(path.resolve())
-    if any(ord(c) < 32 or c == '"' for c in text):
+    text = path.resolve().as_posix()
+    if any(ord(c) < 32 or c in ('"', chr(92)) for c in text):
         raise ValueError('J-Link paths cannot contain quotes/control characters')
     return '"' + text + '"'
+
+
+def map_name(name):
+    return name.replace('.bin', '.blank')
 
 
 def read_regions(directory):
@@ -112,34 +121,45 @@ def read_regions(directory):
     for name, (_, size) in REGIONS.items():
         if len(result[name]) != size:
             raise ValueError('Incomplete read: ' + name)
+        if name != 'factory.bin':
+            mask = (directory / map_name(name)).read_bytes()
+            if len(mask) != size // 8 or any(value not in (0, 1) for value in mask):
+                raise ValueError('Incomplete/invalid hardware blank map: ' + name)
+            for word, blank in enumerate(mask):
+                if blank and result[name][word * 8:word * 8 + 8] != b'\xff' * 8:
+                    raise ValueError('Noncanonical blank word: ' + name)
+            result[map_name(name)] = mask
     return result
 
 
-def save_commands(directory):
-    return [f'savebin {quoted(directory / name)} 0x{address:08x} 0x{size:x}'
-            for name, (address, size) in REGIONS.items()]
+def flash_calls(directory, compare):
+    calls = []
+    for name, (read_address, size) in REGIONS.items():
+        if name == 'factory.bin':
+            continue
+        address = 0x41d00000 if name == 'data.bin' else read_address
+        calls.append(f'    if (FlashRegion(0x{address:08X}, 0x{read_address:08X}, 0x{size:X}, '
+                     f'{quoted(directory / name)}, {quoted(directory / map_name(name))}, {int(compare)}) < 0) {{ return -1; }}')
+    return '\n'.join(calls)
 
 
-def verify_commands(directory):
-    return [f'verifybin {quoted(directory / name)} 0x{address:08x}'
-            for name, (address, _) in REGIONS.items()]
-
-
-def blank_commands():
-    commands = []
-    for address in range(JOURNAL, JOURNAL + 2048, 8):
-        # TI CLEARSTATUS and BLANKVERIFY only. No PROGRAM/ERASE commands here.
-        commands += ['w4 0x400ce104 5', 'w4 0x400ce100 1', 'w4 0x400ce104 6',
-                     f'w4 0x400ce120 0x{address:08x}', 'w4 0x400ce100 1',
-                     'sleep 1', 'mem32 0x400ce3d0 1']
-    return commands + ['w4 0x400ce104 0']
-
-
-def blank_status(log):
-    values = [int(v, 16) for v in re.findall(r'400CE3D0 = ([0-9a-fA-F]{8})', log, re.I)]
-    if len(values) != 256 or any(v not in (3, 0x21) for v in values):
-        raise ValueError('Incomplete/unexpected BLANKVERIFY results')
-    return values
+def verification_script(before, after):
+    return (SUPPORT / 'flash_verify.JLinkScript').read_text() + f"""
+int CheckBefore(void) {{
+    VerifyStarted = JLINK_GetTime();
+{flash_calls(before, True)}
+    if (FixedReference(0x41C40000, 128, {quoted(before / 'factory.bin')}) < 0) {{ return -1; }}
+    JLINK_SYS_Report("PRESERVATION BEFORE OK");
+    return 0;
+}}
+int CheckAfter(void) {{
+    VerifyStarted = JLINK_GetTime();
+{flash_calls(after, True)}
+    if (FixedReference(0x41C40000, 128, {quoted(after / 'factory.bin')}) < 0) {{ return -1; }}
+    JLINK_SYS_Report("PRESERVATION AFTER OK");
+    return 0;
+}}
+"""
 
 
 def check_blank(values, journal_written):
@@ -198,47 +218,75 @@ def attach_commands():
 def inspect(probe, directory, board):
     validate_board(board)
     directory.mkdir(parents=True, mode=0o700)
-    before = directory / 'before'
-    before.mkdir()
+    # JLINK_FILE_Write requires existing files. They remain invalid until all
+    # sizes, maps, state and the final marker have been checked.
+    for name in REGIONS:
+        if name != 'factory.bin':
+            (directory / name).write_bytes(b'')
+            (directory / map_name(name)).write_bytes(b'')
     commands = attach_commands()
     commands.insert(4, 'exec DisableFlashDL')
-    commands += [f'savebin {quoted(directory / "sec-before.bin")} 0x400b2048 4']
-    commands += save_commands(before) + blank_commands() + save_commands(directory)
-    commands += [f'savebin {quoted(directory / "secstatus.bin")} 0x400b2048 4',
+    commands += [f'savebin {quoted(directory / "factory.bin")} 0x41c40000 128',
+                 f'savebin {quoted(directory / "factory-after.bin")} 0x41c40000 128',
+                 f'savebin {quoted(directory / "secstatus.bin")} 0x400b2048 4',
                  f'savebin {quoted(directory / "dhcsr.bin")} 0xe000edf0 4']
-    script = HELPERS[-1].read_text() + '''
-int HandleBeforeFlashProg(void) { return -1; }
-'''
+    script = (SUPPORT / 'debug_attach.JLinkScript').read_text()
+    script += (SUPPORT / 'flash_verify.JLinkScript').read_text()
+    script += f"""
+int Captured = 0;
+U32 CaptureSecurity = 0;
+int AfterHalt(void) {{
+    U32 State;
+    if (Captured) {{ return 0; }}
+    State = JLINK_MEM_ReadU32(0x400B2048);
+    if ((JLINK_MEM_ReadU32(0xE000EDF0) & 0x20003) != 0x20003 ||
+        (State != 0 && State != 1 && State != 4 && State != 5)) {{ return -1; }}
+    CaptureSecurity = State;
+    VerifyStarted = JLINK_GetTime();
+{flash_calls(directory, False)}
+    if (JLINK_MEM_ReadU32(0x400B2048) != State) {{ return -1; }}
+    Captured = 1;
+    JLINK_SYS_Report1("CAPTURE SECSTATUS: ", State);
+    JLINK_SYS_Report("BLANK-AWARE CAPTURE COMPLETE");
+    return 0;
+}}
+int HandleBeforeFlashProg(void) {{ return -1; }}
+"""
     log = run_jlink(probe, directory, commands, script)
+    if log.count('BLANK-AWARE CAPTURE COMPLETE') != 1:
+        raise ValueError('Hardware blank scan did not complete')
     contents = read_regions(directory)
-    if contents != read_regions(before):
-        raise ValueError('Flash changed while inspecting; stop')
     status = (directory / 'secstatus.bin').read_bytes()
-    if len(status) != 4 or status != (directory / 'sec-before.bin').read_bytes():
+    captures = re.findall(r'CAPTURE SECSTATUS: 0x([0-9A-Fa-f]{8})', log)
+    if len(status) != 4 or captures != [f'{int.from_bytes(status, "little"):08X}']:
         raise ValueError('Security/bank mapping changed during inspection')
-    halt = int.from_bytes((directory / 'dhcsr.bin').read_bytes(), 'little')
-    if halt & 0x20003 != 0x20003:
+    halt = (directory / 'dhcsr.bin').read_bytes()
+    if len(halt) != 4 or int.from_bytes(halt, 'little') & 0x20003 != 0x20003:
         raise ValueError('Target is not halted')
-    # Keep raw logical data, and a separate physical-order reference.
-    main = contents['main.bin']
-    if int.from_bytes(status, 'little') & 0x1000:
-        main = main[BANK:] + main[:BANK]
-    (directory / 'main-physical.bin').write_bytes(main)
+    if contents['factory.bin'] != (directory / 'factory-after.bin').read_bytes():
+        raise ValueError('Factory data reads differ')
+    journal_map = contents['data.blank'][0x3800 // 8:]
     write_json(directory / 'snapshot.json', {
-        'probe': probe, 'board': board, 'secstatus': int.from_bytes(status, 'little'),
-        'target_left_halted': True, 'blank_status': blank_status(log),
+        'format': 2, 'probe': probe, 'board': board,
+        'secstatus': int.from_bytes(status, 'little'), 'target_left_halted': True,
+        'blank_status': [3 if blank else 0x21 for blank in journal_map],
+        'representation': 'Bytes of hardware-blank words are canonical FF, not raw readback',
         'files': {name: sha(data) for name, data in contents.items()}})
-    print('Snapshot saved; target HALTED:', directory)
+    print('Blank-aware snapshot saved; target HALTED:', directory)
 
 
 def validate_fresh(contents, snapshot):
-    if snapshot['secstatus'] not in (0, 4, 5):
+    if snapshot.get('format') != 2:
+        raise ValueError('Require a complete hardware blank-aware snapshot')
+    if snapshot['secstatus'] not in (0, 1, 4, 5):
         raise ValueError('Fresh board must have unswapped, unrestricted flash mapping')
-    if contents['main.bin'] != b'\xff' * 0x80000:
+    if contents['main.blank'] != b'\x01' * (0x80000 // 8):
         raise ValueError('Main flash is not empty; working boards are never commissioned')
-    if contents['data.bin'][0x3800:] != b'\xff' * 2048:
+    if contents['data.blank'][0x3800 // 8:] != b'\x01' * 256:
         raise ValueError('Journal pages contain data')
     check_blank(snapshot['blank_status'], False)
+    if snapshot['blank_status'] != [3 if b else 0x21 for b in contents['data.blank'][0x3800 // 8:]]:
+        raise ValueError('Journal blank summary disagrees with its map')
     geometry = struct.unpack_from('<I', contents['factory.bin'], 0x18)[0]
     if (geometry & 0xfff, ((geometry >> 12) & 3) + 1,
             (geometry >> 16) & 0x3ff, geometry >> 26) != (512, 2, 128, 16):
@@ -256,6 +304,9 @@ def expected_states(original, boot, app, journal, nonmain):
         data = bytearray(state[region])
         data[offset:offset + len(images[name])] = images[name]
         state[region] = bytes(data)
+        mask = bytearray(state[map_name(region)])
+        mask[offset // 8:(offset + len(images[name]) + 7) // 8] = bytes((len(images[name]) + 7) // 8)
+        state[map_name(region)] = bytes(mask)
         states.append(state)
     return states
 
@@ -303,7 +354,7 @@ def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
                        'schema.bin': schema_path.read_bytes()}.items():
         (directory / name).write_bytes(data)
     manifest = {
-        'format': 1, 'status': 'FRESH BOARD PLAN; no hardware writes performed',
+        'format': 2, 'status': 'FRESH BOARD PLAN; no hardware writes performed',
         'probe': snapshot['probe'], 'board': board, 'node': node, 'build_id': build,
         'helpers': {str(p.relative_to(ROOT.parent)): sha(p.read_bytes()) for p in HELPERS},
         'files': {str(p.relative_to(directory)): sha(p.read_bytes())
@@ -327,9 +378,9 @@ def load_plan(directory, approval=None):
     if approval is not None and approval != sha(manifest_bytes):
         raise ValueError('Explicit approval must equal the complete plan SHA256')
     manifest = json.loads(manifest_bytes)
-    if manifest['format'] != 1:
+    if manifest['format'] != 2:
         raise ValueError('Unknown plan format')
-    required = {'original/' + name for name in REGIONS} | {
+    required = {'original/' + name for name in list(REGIONS) + [map_name(n) for n in REGIONS if n != 'factory.bin']} | {
         'snapshot.json', 'boot.bin', 'app.bin', 'journal-record.bin',
         'nonmain-proposed.bin', 'schema.bin'}
     if set(manifest['files']) != required:
@@ -371,7 +422,7 @@ def load_plan(directory, approval=None):
                                      (directory / 'nonmain-proposed.bin').read_bytes())
 
 
-def programming_guard(bootstrap, boot):
+def programming_guard(bootstrap, boot, before=None, after=None):
     # Reuse the established ROM reset body and original flash guard verbatim.
     reset = (SUPPORT / 'reset_halt.JLinkScript').read_text().split('int HandleBeforeFlashProg(void)')[0]
     reset = reset.replace('    if ((JLINK_MEM_ReadU32(0xE000EDF0)', '''    if (ResetCount != 0) { return -1; }
@@ -383,11 +434,18 @@ def programming_guard(bootstrap, boot):
     # vectors; the full empty-main/factory/NONMAIN preimage is verified first.
     entry = 0xfffffffe if bootstrap else struct.unpack_from('<I', boot, 4)[0] & ~1
     vector_check = '''
-    if (JLINK_MEM_ReadU32(0) != 0xFFFFFFFF || JLINK_MEM_ReadU32(4) != 0xFFFFFFFF) {
-        return -1;
-    }
+    if (FlashBlankWord(0) != 1 || FlashBlankWord(8) != 1) { return -1; }
     return 0;''' if bootstrap else '\n    return OriginalFlashGuard();'
-    return 'int ResetCount = 0;\n' + reset + '\n' + guard + f'''
+    prefix = verification_script(before, after) if before is not None else (SUPPORT / 'flash_verify.JLinkScript').read_text()
+    hooks = '' if before is None else '''
+int HandleAfterFlashProg(void) {
+    if (ResetCount != 1 || JLINK_MEM_ReadU32(0x400B2048) != 4 ||
+        (JLINK_MEM_ReadU32(0xE000EDF0) & 0x20003) != 0x20003) { return -1; }
+    return CheckAfter();
+}
+'''
+    precheck = 'return CheckProgrammingState();' if before is None else 'if (CheckProgrammingState() < 0 || CheckBefore() < 0) { return -1; } return CheckProgrammingState();'
+    return prefix + 'int ResetCount = 0;\n' + reset + '\n' + guard + f'''
 int CheckProgrammingState(void) {{
     U32 pc;
     int count;
@@ -409,8 +467,8 @@ int CheckProgrammingState(void) {{
     {vector_check}
 }}
 int AfterResetTarget(void) {{ return CheckProgrammingState(); }}
-int HandleBeforeFlashProg(void) {{ return CheckProgrammingState(); }}
-'''
+int HandleBeforeFlashProg(void) {{ {precheck} }}
+''' + hooks
 
 
 def write_references(directory, contents):
@@ -442,30 +500,22 @@ def program(directory, probe, approval, allow_nonmain, stage=None):
         before, after = operation / 'expected-before', operation / 'expected-after'
         write_references(before, states[index])
         write_references(after, states[index + 1])
-        # Independent read-only gate: hashes, physical mapping and ECC occupancy.
-        snapshot = operation / 'preflight'
-        inspect(probe, snapshot, manifest['board'])
-        current = json.loads((snapshot / 'snapshot.json').read_text())
-        allowed_security = (0, 4, 5) if index == 0 else (4,)
-        if current['secstatus'] not in allowed_security or read_regions(snapshot) != states[index]:
-            raise ValueError('Target differs from exact held preimage; stop')
-        check_blank(current['blank_status'], index > 4)
-        commands = attach_commands() + ['r'] + verify_commands(before)
-        commands += [f'loadfile {quoted(directory / filename)} 0x{address:08x} noreset']
-        commands += verify_commands(after) + save_commands(operation)
-        commands += [f'savebin {quoted(operation / "secstatus.bin")} 0x400b2048 4',
+        # Check probe/VTref before the target session can issue a download.
+        run_jlink(probe, operation / 'probe', ['ShowHWStatus'], '')
+        commands = attach_commands() + ['r', 'exec SetDisableSkipBlankDataOnProg = 1']
+        commands += [f'loadfile {quoted(directory / filename)} 0x{address:08x} noreset',
+                     f'verifybin {quoted(directory / filename)} 0x{address:08x}',
+                     f'savebin {quoted(operation / "readback.bin")} 0x{address:08x} 0x{(directory / filename).stat().st_size:x}',
+                     f'savebin {quoted(operation / "secstatus.bin")} 0x400b2048 4',
                      f'savebin {quoted(operation / "dhcsr.bin")} 0xe000edf0 4']
-        run_jlink(probe, operation, commands, programming_guard(index == 0, (directory / 'boot.bin').read_bytes()), verifies=8)
+        log = run_jlink(probe, operation, commands, programming_guard(
+            index == 0, (directory / 'boot.bin').read_bytes(), before, after), verifies=1)
+        if log.count('PRESERVATION BEFORE OK') != 1 or log.count('PRESERVATION AFTER OK') != 1:
+            raise ValueError('Incomplete controller/readback verification')
         check_post_state(operation)
-        if read_regions(operation) != states[index + 1]:
-            raise ValueError('Unexpected flash change after ' + label)
-        post = operation / 'postflight'
-        inspect(probe, post, manifest['board'])
-        check_post_state(post)
-        if read_regions(post) != states[index + 1]:
-            raise ValueError('Flash changed during postflight')
-        check_blank(json.loads((post / 'snapshot.json').read_text())['blank_status'], index >= 4)
-        print('Verified, target HALTED:', label)
+        if (operation / 'readback.bin').read_bytes() != (directory / filename).read_bytes():
+            raise ValueError('Programmed image readback differs')
+        print('Blank state and exact programmed data verified; target HALTED:', label)
     print('No application started. Review logs before a deliberate normal boot:', run)
 
 

@@ -21,14 +21,22 @@ python3 third_party/can-fw-update/tools/commission.py inspect \
   --board board/commission.json --probe 822001368 --output commissioning/snapshot
 ```
 
-This deliberately **halts** execution and leaves it halted. It reads full main
-flash, data flash through the debug alias, NONMAIN, factory data and security
-state. Host memory caching is disabled so readback comes from the target. It
-retains raw logical and normalized physical main images, compares before/after
-reads, and BLANKVERIFYs every 8-byte journal word. CLEARSTATUS and
-BLANKVERIFY do not erase or program. Raw all-ones bytes are not evidence of blank
-ECC. Factory trace data is a binding reference, not a guaranteed unique board
-serial; label the board and confirm the physical setup as well as the probe.
+This deliberately **halts** execution and leaves it halted. A host-side J-Link
+script uses FlashCTL BLANKVERIFY on every 8-byte MAIN, data and NONMAIN word.
+Programmed words are read twice and must agree. No diagnostic runs on the MCU.
+Each `.bin` is a canonical reference: hardware-blank words use FF placeholders;
+its `.blank` sidecar records 1 for genuinely erased words and 0 for programmed
+words. A programmed all-ones word remains distinct from an erased word. Raw
+bytes from erased words are not a valid preservation reference. Factory identity
+is read separately and checked for consistency. Swapped/RX/IP states are rejected.
+The blank scan has a 45-second time budget; incomplete scans cannot create a plan.
+
+Host memory caching is disabled. The fixed read-only script has no erase/program
+commands and refuses flash downloads. BLANKVERIFY also restores FlashCTL sector
+write protection; J-Link's normal flash loader must unprotect its intended sectors.
+No SYSCTL security/write exclusions are cleared by the verifier. Factory trace
+information binds the plan to the captured device but is not a guaranteed unique
+board serial; confirm the physical board and probe too.
 
 Build the firmware and BCR schema, then prepare an offline plan:
 
@@ -76,8 +84,9 @@ or normal boot follows. One bounded `loadfile ... noreset` per BOOTRST session:
 | 5 | Initial journal | **64 bytes** at `0x41d03800`, generation 1/boot 0, confirmed A |
 | 6 | NONMAIN | Preserved 2 KiB image at `0x41c00000`, with only the approved patch |
 
-Each operation verifies the exact preimage and full expected postimage: both
-main banks, all data, NONMAIN and factory data. Entry callbacks require halted PC,
+Each operation verifies the exact preimage and full expected postimage using
+hardware blank state and exact programmed data: both main banks, all data,
+NONMAIN and the factory identity block. Entry callbacks require halted PC,
 SECSTATUS exactly 4, unswapped physical mapping, expected permissions and one reset
 only. All installed-CSC operations retain the original flash guard. The first
 empty-board operation permits erased vectors only after full blank-main checks;
@@ -86,9 +95,12 @@ it is not an exception for repairing an existing board.
 After journal programming, its first eight words must be occupied and all other
 248 words genuinely blank; the second page remains untouched. Never program FF
 padding or an entire journal image. An occupied all-ones word fails the check.
-NONMAIN changes only `0x41c00018` (CSC), `0x41c0001a` (swap), both AABB→FFFF,
+BCR and BSL signatures/JAMCRCs must both be valid before preparing a plan.
+NONMAIN configuration values change only `0x41c00018` (CSC), `0x41c0001a` (swap), both AABB→FFFF,
 and the BCR JAMCRC at `0x41c000b4`. All other bytes are preserved, including debug,
-BSL, passwords and static/security policy. No mass/factory erase command exists.
+BSL, passwords and static/security policy. The existing whole 2 KiB NONMAIN write
+may program previously blank reserved words as literal FF; its final word map
+records that occupancy. Only the reviewed BCR fields/checksum change in value. No mass/factory erase command exists.
 Initial NONMAIN provisioning is not power-failure qualified; dual-bank app
 recovery does not make a torn NONMAIN erase safe.
 
@@ -121,6 +133,10 @@ Inspect the log: J-Link can return zero after script compilation failure.
 J-Link's RAM flash loader changes CPU register context. A subsequent write needs
 a fresh verified ROM reset; never widen the entry guard to arbitrary RAM PCs.
 Programming uses `noreset`, a reset-count guard, and full preservation references.
+It explicitly programs literal FF inside each supplied file, so image words
+receive ECC too; no journal padding file is supplied. All words outside the
+bounded file/flash-word extent must retain their previous blank state. Probe
+identity and VTref are checked in a USB-only session before any download.
 
 For a deliberate normal boot, after successful programming/readback review:
 

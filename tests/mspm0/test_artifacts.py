@@ -10,6 +10,7 @@ import zlib
 from paths import ROOT, BUILD, SUPPORT, EXAMPLE
 sys.path.insert(0, str(ROOT / 'tools'))
 import commission as review
+from fixtures import nonmain
 
 
 class ArtifactTests(unittest.TestCase):
@@ -45,7 +46,7 @@ class ArtifactTests(unittest.TestCase):
 
     def test_bcr_crc_and_only_requested_fields_change(self):
         schema = (BUILD / 'nonmain-baseline/bcr.bin').read_bytes()
-        original = schema.ljust(2048, b'\xff')
+        original = nonmain(schema)
         result = review.patch_nonmain(original, schema)
         changed = {i for i, (a, b) in enumerate(zip(original, result)) if a != b}
         self.assertEqual(changed, set(range(24, 28)) | set(range(180, 184)))
@@ -58,7 +59,7 @@ class ArtifactTests(unittest.TestCase):
         for offset, value in ((4, 0xffff), (6, 0xffff), (22, 0xffff),
                               (24, 0xffff), (134, 0xaabb)):
             with self.subTest(offset=offset):
-                original = bytearray(schema.ljust(2048, b'\xff'))
+                original = bytearray(nonmain(schema))
                 struct.pack_into('<H', original, offset, value)
                 struct.pack_into('<I', original, 180, zlib.crc32(original[:180]) ^ 0xffffffff)
                 with self.assertRaises(ValueError):

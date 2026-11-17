@@ -77,17 +77,26 @@ and requires the controller's blank check. Therefore the current utility's
 whole-flash byte comparisons and all-FF fresh-main predicate are unsuitable for
 erased regions. This observation does not establish a cable or silicon fault.
 
-Commissioning remains blocked. Before programming, correct host verification to
-use hardware BLANKVERIFY for erased words and byte verification for programmed
-words, retaining raw captures and blank-state evidence. Do not normalize arbitrary
-read differences or accept programmed all-ones words as blank. The captured factory
-SECSTATUS was 1 (INITDONE, no CSC); explicit factory-state/reset qualification is
-also still required. Keep the installed-CSC guards unchanged. No reset, erase or
-programming was requested during these inspection attempts; the reset diagnostic
-was skipped because readback validation stopped first. All 256 journal words
-passed hardware BLANKVERIFY. NONMAIN/factory/data reads matched, but no complete
-provisioning reference or plan has been accepted.
+The host correction uses controller blank maps for all erased words and exact
+readback for programmed words, including programmed all-ones words. The actual
+J-Link verifier is exercised as C against a model with changing erased reads,
+occupied FF words, changed data, incomplete references and timeout/error states.
+It uses host-side J-Link APIs only. BCR and BSL CRCs are checked; older raw-byte
+snapshots/plans are rejected. Existing installed-CSC reset, PC, halt, bank-mapping
+and permission guards are retained. The MCU binaries remain unchanged.
 
+Factory SECSTATUS=1 is accepted as inspection input (INITDONE, CSC absent), not
+as programming authorization. Fresh ROM reset/entry qualification and on-target
+performance of the complete blank scan are still pending. Programming cannot
+proceed unless the exact held state required by its guard is established. All
+previous inspection attempts requested no reset, erase or programming; their
+raw erased-byte captures are diagnostic evidence, not provisioning references.
+
+References: [SEGGER erased value/blank checks](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check),
+[TI G3519 memory map, including 2 KiB NONMAIN](https://www.ti.com/lit/ds/symlink/mspm0g3519.pdf),
+SDK `DL_FlashCTL_blankVerify()` and `hw_flashctl.h` (one-word command, automatic
+address translation, DONE/PASS/VERIFYFAIL and protection behavior). The generic
+SEGGER table's older NONMAIN size is not used to override the device datasheet.
 
 Fresh-device commissioning using the new utility is a checkpoint, not a passed
 hardware test. Its initial blank-vector reset/entry state must be checked before

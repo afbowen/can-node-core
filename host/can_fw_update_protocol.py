@@ -5,6 +5,7 @@ CMD_ID_BASE = 0x600
 DATA_ID_BASE = 0x640
 STATUS_ID_BASE = 0x680
 BLOCK_SIZE = 224
+CONFIRMATION_TIMEOUT_MS = 120000
 
 class Command(IntEnum):
     BEGIN = 0x81
@@ -12,8 +13,10 @@ class Command(IntEnum):
     DATA = 0x83
     END = 0x84
     ABORT = 0x85
+    PING = 0x86
+    CONFIRM = 0x87
 
-class Status(IntEnum):
+class ResultCode(IntEnum):
     OK = 0
     BAD_STATE = 1
     BAD_OFFSET = 2

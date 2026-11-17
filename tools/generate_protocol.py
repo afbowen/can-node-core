@@ -29,8 +29,9 @@ for name, value in config["can_ids"].items():
     cpp.append(f"constexpr uint16_t {name} = {fmt(value)};")
 
 cpp.append(f"constexpr uint16_t BLOCK_SIZE = {config['block_size']};")
+cpp.append(f"constexpr uint32_t CONFIRMATION_TIMEOUT_MS = {config['confirmation_timeout_ms']};")
 
-for section, name in [("commands", "Command"), ("statuses", "Status")]:
+for section, name in [("commands", "Command"), ("result_codes", "ResultCode")]:
     cpp += ["", f"enum class {name} : uint8_t {{"]
     for key, value in config[section].items():
         cpp.append(f"    {key} = {fmt(value)},")
@@ -56,8 +57,9 @@ for name, value in config["can_ids"].items():
     py.append(f"{name} = {fmt(value)}")
 
 py.append(f"BLOCK_SIZE = {config['block_size']}")
+py.append(f"CONFIRMATION_TIMEOUT_MS = {config['confirmation_timeout_ms']}")
 
-for section, name in [("commands", "Command"), ("statuses", "Status")]:
+for section, name in [("commands", "Command"), ("result_codes", "ResultCode")]:
     py += ["", f"class {name}(IntEnum):"]
     for key, value in config[section].items():
         py.append(f"    {key} = {fmt(value)}")

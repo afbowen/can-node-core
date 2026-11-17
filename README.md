@@ -10,6 +10,29 @@ are two core components:
 - ESP32-C3 (compiled with Arduino CLI)
 
 
+## Concepts
+
+### Components
+
+- **Update Client** - the utility that allows the user to update MCU firmware over CAN.
+- **Target** - the MCU being updated over CAN.
+- **Update Agent** - the library running on the target MCU that handles update-over-CAN.
+  - Performs MCU-side update actions on behalf of the update client.
+
+### Operation
+- The update agent is compiled as part of apps loaded onto the target.
+- The user updates target firmware by pointing the update client to the desired firmware `.bin`.
+- The update client opens communication with the update agent running on the client.
+  -
+
+### Blocks
+The update client send firmware images to the
+
+- **7 bytes/frame**: Classical CAN supports 8 bytes, with 1 reserved for the sequence number.
+- **32 frames/block**: A convenient batching size.
+- **224-byte buffer**: Small RAM footprint on the MCU.
+- **Retries**: If a block fails, update client will retransmit at most 224 bytes.
+
 ## Protocol Definition
 The CAN communication protocol is defined by...
 
@@ -27,3 +50,21 @@ changed), we must run the `generate_protocol.py` script to generate...
 These files should be committed along with `protocol.json` so that tooling works immediately upon
 cloning the repo, without needing to generate the protocol.
 
+## Firmware confirmation and rollback
+
+The client now verifies the new boot over CAN before confirming it. Pending images roll back
+if they are not confirmed within 120 seconds, and a watchdog resets an application that stops
+calling `poll()`. See [confirmation and rollback](docs/validation.md) for usage, protocol formats,
+review order, requirements, and the hardware validation procedure.
+
+
+## MSPM0G3519 (GCC / NoRTOS)
+
+The MSPM0 implementation is in [`mspm0/`](mspm0/); the validated Amiga board port
+and minimal application are in [`examples/Mspm0CanEcho/`](examples/Mspm0CanEcho/).
+It reuses the existing protocol and Python host. ESP32 remains in `src/`.
+
+See the [MSPM0 build and submodule integration guide](docs/mspm0/README.md),
+[commissioning and J-Link recovery](docs/mspm0/recovery.md), and
+[validation/remaining limits](docs/mspm0/validation.md). Fresh-board commissioning
+with the packaged utility remains a hardware validation checkpoint.

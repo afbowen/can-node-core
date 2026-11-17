@@ -8,14 +8,14 @@
 class CanFwUpdate {
     public:
         CanFwUpdate(uint8_t node_id = 1);
-        void poll();   // Call frequently from loop()
+        void poll();   // Call frequently from loop(); feeds the startup watchdog.
         bool handleMessage(const twai_message_t& msg);
         bool confirmFirmware();
 
     private:
 
         using Command = CanFwUpdateProtocol::Command;
-        using Status  = CanFwUpdateProtocol::Status;
+        using ResultCode = CanFwUpdateProtocol::ResultCode;
 
         static constexpr uint16_t kBlockBytes = CanFwUpdateProtocol::BLOCK_SIZE;
         static constexpr uint32_t kSessionTimeoutMs = 10000;  // Time allowed between messages from the update client
@@ -40,18 +40,20 @@ class CanFwUpdate {
             uint8_t  nextSeq = 0;         // Expected sequence number of the next CAN data frame
             uint32_t lastActivityMs = 0;  // Time of the last accepted transfer activity
             uint32_t rebootAtMs = 0;      // Scheduled reboot time after a successful update
-            uint32_t pendingSinceMs = 0;  // Time the new firmware entered pending validation
         };
 
-        StatusData status_;                    // Runtime status for this updater instance
+        StatusData status_;               // Runtime status for this updater instance
         uint8_t node_id_;                  // CAN node identifier
         uint8_t block_[kBlockBytes] = {};  // Temporary storage for one firmware data block
 
         void initializeState();
+        void checkConfirmationDeadline();
+        void publish_ping();
 
         void process_command(const twai_message_t& m);
         void process_data(   const twai_message_t& m);
-        void publish_status(Command cmd, Status status);
+        void publish_status(Command cmd, ResultCode result);
+        void publish_confirmation(ResultCode result);
         bool beginUpdate(uint32_t imageSize);
         void abortUpdate();
         static uint32_t read32(const uint8_t *p);

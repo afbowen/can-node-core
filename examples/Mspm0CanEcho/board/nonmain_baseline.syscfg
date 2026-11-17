@@ -1,0 +1,8 @@
+// @cliArgs --device "MSPM0G351X" --package "LQFP-64(PM)" --part "Default"
+// @v2CliArgs --device "MSPM0G3519" --package "LQFP-64(PM)"
+// Reference generation only. Neither this nor its output is a provisioning image.
+const Board = scripting.addModule("/ti/driverlib/Board", {}, false);
+const NONMAIN = scripting.addModule("/ti/driverlib/NONMAIN");
+const ProjectConfig = scripting.addModule("/ti/project_config/ProjectConfig");
+ProjectConfig.deviceSpin = "MSPM0G3519";
+NONMAIN.nonmainWarning = true;

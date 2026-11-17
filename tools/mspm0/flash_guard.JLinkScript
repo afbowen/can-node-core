@@ -1,0 +1,14 @@
+/* Provisioning/recovery only, after approval. Refuse ambiguous bank mapping. */
+int HandleBeforeFlashProg(void) {
+    /* Require normal mapping with no active bank-swap/RX/IP write exclusion. */
+    if (JLINK_MEM_ReadU32(0x400B2048) & 0x1450) {
+        JLINK_SYS_Report("Refusing flash: bank mapping or RX/IP permissions differ. Reset/halt before CSC.");
+        return -1;
+    }
+    if ((JLINK_MEM_ReadU32(0x400B2000) & 0x7FF) ||
+        JLINK_MEM_ReadU32(0x00000000) != 0x2020FF00) {
+        JLINK_SYS_Report("Refusing flash: lower boot sectors protected or target flash unreadable/unexpected.");
+        return -1;
+    }
+    return 0;
+}

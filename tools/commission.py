@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""Inspect, plan and commission a fresh MSPM0G3519. Never use on a working board."""
+import argparse
+import hashlib
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import zlib
+
+
+ROOT = Path(__file__).resolve().parent
+SUPPORT = ROOT / "mspm0"
+BOOT = 0x4000
+BCR_SIZE, BCR_CRC, CSC_OFFSET, SWAP_OFFSET = 184, 180, 24, 26
+BANK = 0x40000
+JOURNAL = 0x41D03800
+REGIONS = {'main.bin': (0, 0x80000), 'data.bin': (0x41E00000, 0x4000),
+           'nonmain.bin': (0x41C00000, 0x800), 'factory.bin': (0x41C40000, 0x80)}
+STAGES = [('lower-csc', 'boot.bin', 0), ('upper-csc', 'boot.bin', BANK),
+          ('app-b', 'app.bin', BANK + 0x4000), ('app-a', 'app.bin', 0x4000),
+          ('journal', 'journal-record.bin', JOURNAL),
+          ('nonmain', 'nonmain-proposed.bin', 0x41C00000)]
+HELPERS = [ROOT / 'commission.py', SUPPORT / 'reset_halt.JLinkScript',
+           SUPPORT / 'flash_guard.JLinkScript', SUPPORT / 'debug_attach.JLinkScript']
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def patch_nonmain(original, schema):
+    if len(original) != 2048 or len(schema) != BCR_SIZE:
+        raise ValueError('Expected 2 KiB NONMAIN and SDK 184-byte GX51x BCR schema')
+    for data in (original[:BCR_SIZE], schema):
+        if struct.unpack_from('<I', data)[0] != 0x04000000 or \
+                struct.unpack_from('<I', data, BCR_CRC)[0] != (zlib.crc32(data[:BCR_CRC]) ^ 0xffffffff):
+            raise ValueError('BCR signature/CRC differs from the reviewed GX51x format')
+    for offset, expected in ((4, 0xaabb), (6, 0xaabb), (22, 0xaabb),
+                             (CSC_OFFSET, 0xaabb), (SWAP_OFFSET, 0xaabb), (134, 0xffff)):
+        if struct.unpack_from('<H', original, offset)[0] != expected:
+            raise ValueError(f'Unexpected existing boot/debug policy at offset {offset:#x}; review manually')
+    if original[12:20] != bytes([255]) * 8 or original[176:180] != bytes([255]) * 4:
+        raise ValueError('Existing main-flash static protection needs separate review')
+    patched = bytearray(original)
+    struct.pack_into('<HH', patched, CSC_OFFSET, 0xffff, 0xffff)
+    struct.pack_into('<I', patched, BCR_CRC, zlib.crc32(patched[:BCR_CRC]) ^ 0xffffffff)
+    allowed = set(range(CSC_OFFSET, SWAP_OFFSET + 2)) | set(range(BCR_CRC, BCR_CRC + 4))
+    if any(a != b and i not in allowed for i, (a, b) in enumerate(zip(original, patched))):
+        raise AssertionError('Unrelated NONMAIN byte changed')
+    return bytes(patched)
+
+
+def initial_journal(image):
+    crc = zlib.crc32(image)
+    body = struct.pack('<14I', 1, 0, len(image), len(image), crc, crc,
+                       3, 0, 1, 0xffffffff, 0, 0, 0, 0)
+    record = body + struct.pack('<II', zlib.crc32(body), 0x414d4a31)
+    return record + bytes([255]) * (2048 - len(record))
+
+
+def validate_image(image):
+    if not 0x120 <= len(image) <= BANK - BOOT:
+        raise ValueError('Application exceeds slot or lacks header')
+    stack, reset = struct.unpack_from('<II', image)
+    header = struct.unpack_from('<8I', image, 0x100)
+    if stack != 0x2020ff00 or not reset & 1 or not BOOT + 0x120 <= reset & ~1 < BOOT + len(image):
+        raise ValueError('Unexpected application vectors')
+    if header[:3] != (0x414c4331, 1, BOOT) or not 1 <= header[3] <= 31 or header[5:] != (0, 0, 0):
+        raise ValueError('Unexpected image board/format header')
+    return header[3], header[4]
+
+
+def validate_boot(boot):
+    if not 0x120 <= len(boot) <= BOOT:
+        raise ValueError('CSC exceeds reservation or lacks vectors')
+    stack, reset = struct.unpack_from('<II', boot)
+    if stack != 0x2020ff00 or not reset & 1 or not 0x120 <= reset & ~1 < len(boot):
+        raise ValueError('Unexpected CSC vectors')
+
+
+def validate_board(board):
+    if not isinstance(board, dict) or set(board) != {'name', 'device', 'layout', 'node', 'boot_sha256'}:
+        raise ValueError('Board profile requires name, device, layout, node, boot_sha256')
+    if board['device'] != 'MSPM0G3519' or board['layout'] != 'g3519-dual-bank-v1':
+        raise ValueError('Only the reviewed MSPM0G3519 layout is supported')
+    if not isinstance(board['name'], str) or not board['name'].strip():
+        raise ValueError('Board name is required')
+    if type(board['node']) is not int or not 1 <= board['node'] <= 31:
+        raise ValueError('Node must be 1..31')
+    if not isinstance(board['boot_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', board['boot_sha256']):
+        raise ValueError('Require a reviewed CSC SHA256')
+    return board
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + '\n')
+
+
+def quoted(path):
+    text = str(path.resolve())
+    if any(ord(c) < 32 or c == '"' for c in text):
+        raise ValueError('J-Link paths cannot contain quotes/control characters')
+    return '"' + text + '"'
+
+
+def read_regions(directory):
+    result = {name: (directory / name).read_bytes() for name in REGIONS}
+    for name, (_, size) in REGIONS.items():
+        if len(result[name]) != size:
+            raise ValueError('Incomplete read: ' + name)
+    return result
+
+
+def save_commands(directory):
+    return [f'savebin {quoted(directory / name)} 0x{address:08x} 0x{size:x}'
+            for name, (address, size) in REGIONS.items()]
+
+
+def verify_commands(directory):
+    return [f'verifybin {quoted(directory / name)} 0x{address:08x}'
+            for name, (address, _) in REGIONS.items()]
+
+
+def blank_commands():
+    commands = []
+    for address in range(JOURNAL, JOURNAL + 2048, 8):
+        # TI CLEARSTATUS and BLANKVERIFY only. No PROGRAM/ERASE commands here.
+        commands += ['w4 0x400ce104 5', 'w4 0x400ce100 1', 'w4 0x400ce104 6',
+                     f'w4 0x400ce120 0x{address:08x}', 'w4 0x400ce100 1',
+                     'sleep 1', 'mem32 0x400ce3d0 1']
+    return commands + ['w4 0x400ce104 0']
+
+
+def blank_status(log):
+    values = [int(v, 16) for v in re.findall(r'400CE3D0 = ([0-9a-fA-F]{8})', log, re.I)]
+    if len(values) != 256 or any(v not in (3, 0x21) for v in values):
+        raise ValueError('Incomplete/unexpected BLANKVERIFY results')
+    return values
+
+
+def check_blank(values, journal_written):
+    expected = [0x21] * 8 + [3] * 248 if journal_written else [3] * 256
+    if values != expected:
+        raise ValueError('Journal ECC occupancy differs; do not erase or retry')
+
+
+def check_log(log, verifies=0):
+    if re.search(r'error:|failed|cannot|refusing|could not|unexpected|stop;', log, re.I):
+        raise ValueError('J-Link reported an error; inspect the retained log')
+    if log.count('Verify successful.') != verifies:
+        raise ValueError('Missing J-Link verification results')
+
+
+def run_jlink(probe, directory, commands, script, verifies=0):
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    command_file = directory / 'commands.jlink'
+    command_file.write_text('\n'.join(commands + ['exit', '']))
+    script_file = directory / 'guard.JLinkScript'
+    script_file.write_text(script)
+    try:
+        result = subprocess.run([
+            os.environ.get('JLINK_EXE', 'JLinkExe'), '-USB', probe,
+            '-device', 'MSPM0G3519', '-if', 'SWD', '-speed', '1000',
+            '-AutoConnect', '0', '-NoGui', '1', '-ExitOnError', '1',
+            '-JLinkScriptFile', str(script_file), '-CommandFile', str(command_file)],
+            capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b''
+        errors = error.stderr or b''
+        if isinstance(output, bytes):
+            output = output.decode(errors='replace')
+        if isinstance(errors, bytes):
+            errors = errors.decode(errors='replace')
+        (directory / 'jlink.log').write_text(output + errors + '\nTIMEOUT; no retry/reset issued.\n')
+        raise
+    log = result.stdout + result.stderr
+    (directory / 'jlink.log').write_text(log)
+    result.check_returncode()
+    check_log(log, verifies)
+    if not re.search(r'S/N\s*:\s*' + re.escape(probe) + r'\b', log):
+        raise ValueError('Selected probe serial was not confirmed')
+    voltages = [float(v) for v in re.findall(r'VTref\s*=\s*([0-9.]+)V', log)]
+    if not voltages or any(not 3.0 <= v <= 3.6 for v in voltages):
+        raise ValueError('Expected a powered 3.3 V target; inspect VTref')
+    return log
+
+
+def attach_commands():
+    return ['exec SetRestartOnClose = 0', 'exec SetSkipDebugDeInit = 1',
+            'exec InhibitConnectRetries = 1', 'exec DisableFlashBPs', 'connect', 'h']
+
+
+def inspect(probe, directory, board):
+    validate_board(board)
+    directory.mkdir(parents=True, mode=0o700)
+    before = directory / 'before'
+    before.mkdir()
+    commands = attach_commands()
+    commands.insert(4, 'exec DisableFlashDL')
+    commands += [f'savebin {quoted(directory / "sec-before.bin")} 0x400b2048 4']
+    commands += save_commands(before) + blank_commands() + save_commands(directory)
+    commands += [f'savebin {quoted(directory / "secstatus.bin")} 0x400b2048 4',
+                 f'savebin {quoted(directory / "dhcsr.bin")} 0xe000edf0 4']
+    script = HELPERS[-1].read_text() + '''
+int HandleBeforeFlashProg(void) { return -1; }
+'''
+    log = run_jlink(probe, directory, commands, script)
+    contents = read_regions(directory)
+    if contents != read_regions(before):
+        raise ValueError('Flash changed while inspecting; stop')
+    status = (directory / 'secstatus.bin').read_bytes()
+    if len(status) != 4 or status != (directory / 'sec-before.bin').read_bytes():
+        raise ValueError('Security/bank mapping changed during inspection')
+    halt = int.from_bytes((directory / 'dhcsr.bin').read_bytes(), 'little')
+    if halt & 0x20003 != 0x20003:
+        raise ValueError('Target is not halted')
+    # Keep raw logical data, and a separate physical-order reference.
+    main = contents['main.bin']
+    if int.from_bytes(status, 'little') & 0x1000:
+        main = main[BANK:] + main[:BANK]
+    (directory / 'main-physical.bin').write_bytes(main)
+    write_json(directory / 'snapshot.json', {
+        'probe': probe, 'board': board, 'secstatus': int.from_bytes(status, 'little'),
+        'target_left_halted': True, 'blank_status': blank_status(log),
+        'files': {name: sha(data) for name, data in contents.items()}})
+    print('Snapshot saved; target HALTED:', directory)
+
+
+def validate_fresh(contents, snapshot):
+    if snapshot['secstatus'] not in (0, 4, 5):
+        raise ValueError('Fresh board must have unswapped, unrestricted flash mapping')
+    if contents['main.bin'] != b'\xff' * 0x80000:
+        raise ValueError('Main flash is not empty; working boards are never commissioned')
+    if contents['data.bin'][0x3800:] != b'\xff' * 2048:
+        raise ValueError('Journal pages contain data')
+    check_blank(snapshot['blank_status'], False)
+    geometry = struct.unpack_from('<I', contents['factory.bin'], 0x18)[0]
+    if (geometry & 0xfff, ((geometry >> 12) & 3) + 1,
+            (geometry >> 16) & 0x3ff, geometry >> 26) != (512, 2, 128, 16):
+        raise ValueError('Factory flash/SRAM geometry is not MSPM0G3519-compatible')
+
+
+def expected_states(original, boot, app, journal, nonmain):
+    states = [dict(original)]
+    images = {'boot.bin': boot, 'app.bin': app, 'journal-record.bin': journal,
+              'nonmain-proposed.bin': nonmain}
+    for _, name, address in STAGES:
+        state = dict(states[-1])
+        region, offset = ('main.bin', address) if address < 0x80000 else (
+            ('data.bin', 0x3800) if address == JOURNAL else ('nonmain.bin', 0))
+        data = bytearray(state[region])
+        data[offset:offset + len(images[name])] = images[name]
+        state[region] = bytes(data)
+        states.append(state)
+    return states
+
+
+def write_scope(directory):
+    return [{'stage': stage, 'address': hex(address),
+             'length': (directory / name).stat().st_size,
+             'erase_sectors': [hex(a) for a in range(address, address + (directory / name).stat().st_size, 1024)]}
+            for stage, name, address in STAGES]
+
+
+def nonmain_changes(original, proposed):
+    return [{'address': hex(0x41c00000 + offset),
+             'before': hex(struct.unpack_from(fmt, original, offset)[0]),
+             'after': hex(struct.unpack_from(fmt, proposed, offset)[0])}
+            for offset, fmt in ((24, '<H'), (26, '<H'), (180, '<I'))]
+
+
+def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
+    validate_board(board)
+    snapshot = json.loads((snapshot_dir / 'snapshot.json').read_text())
+    if snapshot['board'] != board:
+        raise ValueError('Snapshot belongs to a different board profile')
+    contents = read_regions(snapshot_dir)
+    if snapshot['files'] != {n: sha(v) for n, v in contents.items()}:
+        raise ValueError('Snapshot hashes do not match')
+    validate_fresh(contents, snapshot)
+    boot, app = boot_path.read_bytes(), app_path.read_bytes()
+    if sha(boot) != board['boot_sha256']:
+        raise ValueError('CSC differs from the reviewed board profile')
+    validate_boot(boot)
+    node, build = validate_image(app)
+    if node != board['node']:
+        raise ValueError('Application node differs from the board/CSC profile')
+    nonmain = patch_nonmain(contents['nonmain.bin'], schema_path.read_bytes())
+    directory.mkdir(parents=True, mode=0o700)
+    backup = directory / 'original'
+    backup.mkdir()
+    for name, data in contents.items():
+        (backup / name).write_bytes(data)
+    write_json(directory / 'snapshot.json', snapshot)
+    for name, data in {'boot.bin': boot, 'app.bin': app,
+                       'journal-record.bin': initial_journal(app)[:64],
+                       'nonmain-proposed.bin': nonmain,
+                       'schema.bin': schema_path.read_bytes()}.items():
+        (directory / name).write_bytes(data)
+    manifest = {
+        'format': 1, 'status': 'FRESH BOARD PLAN; no hardware writes performed',
+        'probe': snapshot['probe'], 'board': board, 'node': node, 'build_id': build,
+        'helpers': {str(p.relative_to(ROOT.parent)): sha(p.read_bytes()) for p in HELPERS},
+        'files': {str(p.relative_to(directory)): sha(p.read_bytes())
+                  for p in sorted(directory.rglob('*')) if p.is_file()},
+        'nonmain_changes': nonmain_changes(contents['nonmain.bin'], nonmain),
+        'writes': write_scope(directory),
+        'precautions': ['Initial bootstrap lower CSC first: empty boards only.',
+                        'One noreset load per verified BOOTRST; leave halted.',
+                        'Only 64 journal bytes; NONMAIN preserved patch last.',
+                        'No automatic retry, erase command or recovery of a torn write.',
+                        'Fresh-board blank-vector reset behavior remains to be tested.']}
+    write_json(directory / 'plan.json', manifest)
+    digest = sha((directory / 'plan.json').read_bytes())
+    (directory / 'APPROVAL.txt').write_text(digest + '\n')
+    print('Review:', directory / 'plan.json')
+    print('Plan SHA256:', digest)
+
+
+def load_plan(directory, approval=None):
+    manifest_bytes = (directory / 'plan.json').read_bytes()
+    if approval is not None and approval != sha(manifest_bytes):
+        raise ValueError('Explicit approval must equal the complete plan SHA256')
+    manifest = json.loads(manifest_bytes)
+    if manifest['format'] != 1:
+        raise ValueError('Unknown plan format')
+    required = {'original/' + name for name in REGIONS} | {
+        'snapshot.json', 'boot.bin', 'app.bin', 'journal-record.bin',
+        'nonmain-proposed.bin', 'schema.bin'}
+    if set(manifest['files']) != required:
+        raise ValueError('Incomplete/unexpected plan artifacts')
+    for name, digest in manifest['helpers'].items():
+        if name not in {str(p.relative_to(ROOT.parent)) for p in HELPERS}:
+            raise ValueError('Unknown helper in plan')
+        if sha((ROOT.parent / name).read_bytes()) != digest:
+            raise ValueError('Tool/guard changed since review: ' + name)
+    if set(manifest['helpers']) != {str(p.relative_to(ROOT.parent)) for p in HELPERS}:
+        raise ValueError('Incomplete guard references')
+    for name, digest in manifest['files'].items():
+        path = (directory / name).resolve()
+        if not path.is_relative_to(directory.resolve()) or sha(path.read_bytes()) != digest:
+            raise ValueError('Plan artifact changed: ' + name)
+    original = read_regions(directory / 'original')
+    snapshot = json.loads((directory / 'snapshot.json').read_text())
+    validate_fresh(original, snapshot)
+    if manifest['probe'] != snapshot['probe'] or snapshot['files'] != {n: sha(v) for n, v in original.items()}:
+        raise ValueError('Snapshot identity/hash references changed')
+    board = validate_board(manifest['board'])
+    if board != snapshot['board'] or manifest['node'] != board['node']:
+        raise ValueError('Inconsistent board/node references')
+    if sha((directory / 'boot.bin').read_bytes()) != board['boot_sha256']:
+        raise ValueError('Unrecognized CSC')
+    validate_boot((directory / 'boot.bin').read_bytes())
+    app = (directory / 'app.bin').read_bytes()
+    if validate_image(app) != (board['node'], manifest['build_id']) or (directory / 'journal-record.bin').read_bytes() != initial_journal(app)[:64]:
+        raise ValueError('Application node or initial journal is inconsistent')
+    if (directory / 'nonmain-proposed.bin').read_bytes() != patch_nonmain(
+            original['nonmain.bin'], (directory / 'schema.bin').read_bytes()):
+        raise ValueError('NONMAIN patch differs from the reviewed fields')
+    if manifest['writes'] != write_scope(directory) or manifest['nonmain_changes'] != nonmain_changes(
+            original['nonmain.bin'], (directory / 'nonmain-proposed.bin').read_bytes()):
+        raise ValueError('Review scope differs from actual programming operations')
+    return manifest, expected_states(original, (directory / 'boot.bin').read_bytes(),
+                                     (directory / 'app.bin').read_bytes(),
+                                     (directory / 'journal-record.bin').read_bytes(),
+                                     (directory / 'nonmain-proposed.bin').read_bytes())
+
+
+def programming_guard(bootstrap, boot):
+    # Reuse the established ROM reset body and original flash guard verbatim.
+    reset = (SUPPORT / 'reset_halt.JLinkScript').read_text().split('int HandleBeforeFlashProg(void)')[0]
+    reset = reset.replace('    if ((JLINK_MEM_ReadU32(0xE000EDF0)', '''    if (ResetCount != 0) { return -1; }
+    ResetCount = 1;
+    if ((JLINK_MEM_ReadU32(0xE000EDF0)''', 1)
+    guard = (SUPPORT / 'flash_guard.JLinkScript').read_text().replace(
+        'HandleBeforeFlashProg', 'OriginalFlashGuard')
+    # No installed CSC exists at bootstrap. Only this first load permits blank
+    # vectors; the full empty-main/factory/NONMAIN preimage is verified first.
+    entry = 0xfffffffe if bootstrap else struct.unpack_from('<I', boot, 4)[0] & ~1
+    vector_check = '''
+    if (JLINK_MEM_ReadU32(0) != 0xFFFFFFFF || JLINK_MEM_ReadU32(4) != 0xFFFFFFFF) {
+        return -1;
+    }
+    return 0;''' if bootstrap else '\n    return OriginalFlashGuard();'
+    return 'int ResetCount = 0;\n' + reset + '\n' + guard + f'''
+int CheckProgrammingState(void) {{
+    U32 pc;
+    int count;
+    if (ResetCount != 1 || JLINK_MEM_ReadU32(0x400B2048) != 4 ||
+        (JLINK_MEM_ReadU32(0xE000EDF0) & 0x20003) != 0x20003 ||
+        JLINK_MEM_ReadU32(0x400B2000) != 0 || JLINK_MEM_ReadU32(0x400B2014) != 0) {{
+        return -1;
+    }}
+    JLINK_MEM_WriteU32(0xE000EDF4, 15);
+    count = 0;
+    while ((JLINK_MEM_ReadU32(0xE000EDF0) & 0x10000) == 0 && count < 10) {{
+        JLINK_SYS_Sleep(1);
+        count += 1;
+    }}
+    pc = JLINK_MEM_ReadU32(0xE000EDF8);
+    JLINK_SYS_Report1("Commission PC: ", pc);
+    JLINK_SYS_Report1("Commission SECSTATUS: ", JLINK_MEM_ReadU32(0x400B2048));
+    if (count == 10 || pc != 0x{entry:08X}) {{ return -1; }}
+    {vector_check}
+}}
+int AfterResetTarget(void) {{ return CheckProgrammingState(); }}
+int HandleBeforeFlashProg(void) {{ return CheckProgrammingState(); }}
+'''
+
+
+def write_references(directory, contents):
+    directory.mkdir()
+    for name, data in contents.items():
+        (directory / name).write_bytes(data)
+
+
+def check_post_state(directory):
+    security = (directory / 'secstatus.bin').read_bytes()
+    halt = (directory / 'dhcsr.bin').read_bytes()
+    if security != b'\x04\0\0\0' or len(halt) != 4 or int.from_bytes(halt, 'little') & 0x20003 != 0x20003:
+        raise ValueError('Unexpected execution/security change after programming')
+
+
+def program(directory, probe, approval, allow_nonmain, stage=None):
+    if approval is None:
+        raise ValueError('Require an explicit reviewed plan SHA256')
+    manifest, states = load_plan(directory, approval)
+    if probe != manifest['probe'] or not allow_nonmain:
+        raise ValueError('Require matching probe and explicit --allow-nonmain for reviewed provisioning')
+    run = directory / ('run-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
+    run.mkdir(mode=0o700)
+    indices = [i for i, s in enumerate(STAGES) if s[0] == stage] if stage else range(len(STAGES))
+    for index in indices:
+        label, filename, address = STAGES[index]
+        operation = run / label
+        operation.mkdir()
+        before, after = operation / 'expected-before', operation / 'expected-after'
+        write_references(before, states[index])
+        write_references(after, states[index + 1])
+        # Independent read-only gate: hashes, physical mapping and ECC occupancy.
+        snapshot = operation / 'preflight'
+        inspect(probe, snapshot, manifest['board'])
+        current = json.loads((snapshot / 'snapshot.json').read_text())
+        allowed_security = (0, 4, 5) if index == 0 else (4,)
+        if current['secstatus'] not in allowed_security or read_regions(snapshot) != states[index]:
+            raise ValueError('Target differs from exact held preimage; stop')
+        check_blank(current['blank_status'], index > 4)
+        commands = attach_commands() + ['r'] + verify_commands(before)
+        commands += [f'loadfile {quoted(directory / filename)} 0x{address:08x} noreset']
+        commands += verify_commands(after) + save_commands(operation)
+        commands += [f'savebin {quoted(operation / "secstatus.bin")} 0x400b2048 4',
+                     f'savebin {quoted(operation / "dhcsr.bin")} 0xe000edf0 4']
+        run_jlink(probe, operation, commands, programming_guard(index == 0, (directory / 'boot.bin').read_bytes()), verifies=8)
+        check_post_state(operation)
+        if read_regions(operation) != states[index + 1]:
+            raise ValueError('Unexpected flash change after ' + label)
+        post = operation / 'postflight'
+        inspect(probe, post, manifest['board'])
+        check_post_state(post)
+        if read_regions(post) != states[index + 1]:
+            raise ValueError('Flash changed during postflight')
+        check_blank(json.loads((post / 'snapshot.json').read_text())['blank_status'], index >= 4)
+        print('Verified, target HALTED:', label)
+    print('No application started. Review logs before a deliberate normal boot:', run)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    capture = sub.add_parser('inspect', help='read-only flash snapshot and journal BLANKVERIFY; leaves halted')
+    capture.add_argument('--board', type=Path, required=True)
+    capture.add_argument('--probe', required=True)
+    capture.add_argument('--output', type=Path, required=True)
+    prepare = sub.add_parser('plan', help='offline fresh-board plan; no hardware access')
+    prepare.add_argument('--board', type=Path, required=True)
+    prepare.add_argument('--snapshot', type=Path, required=True)
+    prepare.add_argument('--output', type=Path, required=True)
+    prepare.add_argument('--boot', type=Path, required=True)
+    prepare.add_argument('--app', type=Path, required=True)
+    prepare.add_argument('--schema', type=Path, required=True)
+    flash = sub.add_parser('program', help='WRITE approved fresh-board plan; leaves halted, no retries')
+    flash.add_argument('--plan', type=Path, required=True)
+    flash.add_argument('--probe', required=True)
+    flash.add_argument('--approve-plan', required=True, help='full SHA256 of reviewed plan.json')
+    flash.add_argument('--allow-nonmain', action='store_true')
+    flash.add_argument('--stage', choices=[s[0] for s in STAGES], help='one exact known stage; otherwise all')
+    args = parser.parse_args()
+    if args.command == 'inspect':
+        if not args.probe.isdecimal():
+            parser.error('--probe must be a numeric J-Link serial')
+        inspect(args.probe, args.output.resolve(), validate_board(json.loads(args.board.read_text())))
+    elif args.command == 'plan':
+        plan(args.snapshot.resolve(), args.output.resolve(), args.boot, args.app, args.schema,
+             validate_board(json.loads(args.board.read_text())))
+    else:
+        if not args.probe.isdecimal():
+            parser.error('--probe must be a numeric J-Link serial')
+        program(args.plan.resolve(), args.probe, args.approve_plan, args.allow_nonmain, args.stage)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f'STOP: {error}. Keep power stable; no automatic retry/reset.') from error

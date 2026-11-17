@@ -1,0 +1,15 @@
+// Requires J-Link nRESET wired to MCU NRST. No flash commands.
+exec SetRestartOnClose = 0
+exec SetSkipDebugDeInit = 1
+exec InhibitConnectRetries = 1
+exec DisableFlashBPs
+exec DisableFlashDL
+connect
+h
+r
+mem32 0x400b2048 1
+mem32 0x400b2000 6
+mem32 0xe000edf0 1
+mem32 0 2
+h
+exit

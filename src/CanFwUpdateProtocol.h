@@ -7,6 +7,7 @@ constexpr uint16_t CMD_ID_BASE = 0x600;
 constexpr uint16_t DATA_ID_BASE = 0x640;
 constexpr uint16_t STATUS_ID_BASE = 0x680;
 constexpr uint16_t BLOCK_SIZE = 224;
+constexpr uint32_t CONFIRMATION_TIMEOUT_MS = 120000;
 
 enum class Command : uint8_t {
     BEGIN = 0x81,
@@ -14,9 +15,11 @@ enum class Command : uint8_t {
     DATA = 0x83,
     END = 0x84,
     ABORT = 0x85,
+    PING = 0x86,
+    CONFIRM = 0x87,
 };
 
-enum class Status : uint8_t {
+enum class ResultCode : uint8_t {
     OK = 0,
     BAD_STATE = 1,
     BAD_OFFSET = 2,

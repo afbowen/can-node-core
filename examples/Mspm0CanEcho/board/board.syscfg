@@ -1,0 +1,92 @@
+// @cliArgs --device "MSPM0G351X" --package "LQFP-64(PM)" --part "Default"
+// @v2CliArgs --device "MSPM0G3519" --package "LQFP-64(PM)"
+
+const SYSCTL = scripting.addModule("/ti/driverlib/SYSCTL");
+const Board = scripting.addModule("/ti/driverlib/Board", {}, false);
+const ProjectConfig = scripting.addModule("/ti/project_config/ProjectConfig");
+ProjectConfig.deviceSpin = "MSPM0G3519";
+Board.peripheral.$assign = "DEBUGSS";
+Board.peripheral.swclkPin.$assign = "PA20";
+Board.peripheral.swdioPin.$assign = "PA19";
+
+// Board Y1: 3225-16-10-10-10/A, 16 MHz, PA5/PA6. CPU stays at 32 MHz.
+SYSCTL.forceDefaultClkConfig = true;
+SYSCTL.clockTreeEn = true;
+const crystal = system.clockTree["HFXT"];
+crystal.enable = true;
+crystal.inputFreq = 16;
+crystal.HFXTStartup = 255;
+crystal.HFCLKMonitor = true;
+crystal.peripheral.$assign = "SYSCTL";
+crystal.peripheral.hfxInPin.$assign = "PA5";
+crystal.peripheral.hfxOutPin.$assign = "PA6";
+system.clockTree["EXHFMUX"].inputSelect = "EXHFMUX_XTAL";
+// 16 / 2 * 20 / 4 = 40 MHz CANCLK, one of TI's supported MCAN clocks.
+system.clockTree["SYSPLLMUX"].inputSelect = "zSYSPLLMUX_HFCLK";
+system.clockTree["PLL_PDIV"].divideValue = 2;
+system.clockTree["PLL_QDIV"].multiplyValue = 20;
+system.clockTree["PLL_CLK1_DIV"].divideValue = 4;
+system.clockTree["CANCLKMUX"].inputSelect = "CANCLKMUX_PLLCLK1_OUT";
+
+const MCAN = scripting.addModule("/ti/driverlib/MCAN", {}, false);
+const can = MCAN.addInstance();
+can.$name = "MCAN0";
+can.peripheral.$assign = "CANFD0";
+can.peripheral.txPin.$assign = "PA12";
+can.peripheral.rxPin.$assign = "PA13";
+can.fdMode = false;
+can.brsEnable = false;
+// Match TI's examples so CAN wakes correctly after debugger clock stops.
+can.wkupReqEnable = true;
+can.autoWkupEnable = true;
+can.emulationEnable = true;
+can.overrideRetention = true;
+can.desiredNomRate = 500;
+can.spPercent = 87.5;
+can.additionalCoreConfig = true;
+can.rrfs = true;
+can.rrfe = true;
+can.anfs = "2";
+can.anfe = "2";
+can.lss = 1;
+can.flssa = 0;
+can.lse = 0;
+can.flesa = 0;
+can.stdFiltElem = "001";
+can.stdFiltType = "00";
+can.stdFiltID1 = 0x500;
+can.stdFiltID2 = 0x67f;
+// Byte offsets: one 4-byte filter, one 16-byte TX element, 32 RX elements.
+can.txStartAddr = 4;
+can.txBufNum = 1;
+can.txBufElemSize = "DL_MCAN_ELEM_SIZE_8BYTES";
+can.txFIFOSize = 0;
+can.txEventFIFOStartAddr = 532;
+can.txEventFIFOSize = 0;
+can.txEventFIFOWaterMark = 0;
+can.rxFIFO0startAddr = 20;
+can.rxFIFO0size = 32;
+can.rxFIFO0waterMark = 0;
+can.rxFIFO0ElemSize = "DL_MCAN_ELEM_SIZE_8BYTES";
+can.rxFIFO1startAddr = 532;
+can.rxFIFO1size = 0;
+can.rxFIFO1waterMark = 0;
+can.rxFIFO1ElemSize = "DL_MCAN_ELEM_SIZE_8BYTES";
+can.rxBufStartAddr = 532;
+can.rxBufElemSize = "DL_MCAN_ELEM_SIZE_8BYTES";
+
+// All five lighting enables are active high. Initialize their latches low.
+const GPIO = scripting.addModule("/ti/driverlib/GPIO", {}, false);
+const beacons = GPIO.addInstance();
+beacons.$name = "LIGHTING_BEACONS";
+beacons.port = "PORTB";
+beacons.associatedPins.create(4);
+for (let i = 0; i < 4; i++) {
+    beacons.associatedPins[i].$name = "DISABLED_" + i;
+    beacons.associatedPins[i].pin.$assign = "PB" + (i + 2);
+}
+const night = GPIO.addInstance();
+night.$name = "LIGHTING_NIGHT";
+night.port = "PORTA";
+night.associatedPins[0].$name = "DISABLED";
+night.associatedPins[0].pin.$assign = "PA24";

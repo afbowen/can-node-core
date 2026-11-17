@@ -1,0 +1,38 @@
+{
+  "hardware_validated": "MSPM0G3519 Amiga CAN echo; runtime unchanged by packaging",
+  "tools": {
+    "sdk": "2.11.00.07",
+    "sdk_commit": "e6793f41ce464fe78f03f100e715d5e30b43f25a",
+    "gcc": "10.3.1",
+    "sysconfig": "1.28.2",
+    "jlink": "9.32"
+  },
+  "source_sha256": {
+    "mspm0/backend.c": "4a8ca55204b8ff992ab555074188aaaaad30e8b73e0d57a17abc9cbf33c34ee4",
+    "mspm0/backend.h": "ad98e3162252fa4e39fa9876ccee7b324c92da2f04ab685e6fb80bc6a68fc57a",
+    "mspm0/boot_main.c": "194e05e1ec44292c7cea77866d81a4ebc17b4cba34ef823b5d5e469758707feb",
+    "mspm0/boot_policy.c": "fb6508a84d02bddfaa97bd8957d2c1ef2b197421ecd874087b193563565ab9d4",
+    "mspm0/boot_state.h": "729d456084e003d5752ee0c9bed0d8570e6b9fa465c26d4495dbf913d28cb22f",
+    "mspm0/hardware.h": "6854aa399757263228382804c66683dd9bb8f6aac83604cf9f9197f71fea57f2",
+    "mspm0/image.c": "9329f1c95f83721936bc8fe3b086e46c53d96df9035d2c6d08fac7d03db8f4e4",
+    "mspm0/journal.c": "174d16273c9080849870f7baaf473b6a79de4b2e651f7071f3dcb4e327e7f453",
+    "mspm0/jump.S": "d57bd89479c14113afdae9d5c9754d66e71e11bfff5d78f018330584416203cf",
+    "mspm0/layout.h": "90113ef9af8d0d7f06ca274eefb0d897a7a4813e88bc47f1ba79538557912476",
+    "mspm0/linker.lds": "649d6504ec6afa42257a68747f4d6dce67c19bcbaa25db111d0a7a4316c7ea32",
+    "mspm0/mspm0.h": "4713e9540222d0cecfb55d65f58421e2f166a97b48bccd5c3b01b2fc975dfad3",
+    "mspm0/protocol.c": "045703fd51d41a93ea62c2f68c8dc183569d43ed38c8360c5df82932b5e26d04",
+    "mspm0/protocol.h": "e548a919e2a6cb7b5e66a30ce60cc97ce4e7c88f8d63186c1b9234426872fcc5",
+    "examples/Mspm0CanEcho/app_main.c": "9c7fb129a651ad37e4a00f471511ba07b57226d82b768e30c1b78cacf86979f7",
+    "examples/Mspm0CanEcho/board/mspm0.c": "9333dcd0351a0ca5ba25fb4f5b3fa656dbab5ddcdbd295a8dd4c12b0d0ce0697",
+    "examples/Mspm0CanEcho/board/board.syscfg": "fedd17dd2e187e86edb877c00cb9ee113fa0d47c96b02b0e6bebb4f7e9f62434",
+    "examples/Mspm0CanEcho/board/nonmain_baseline.syscfg": "75837776974de9dfa84918dfb37bfca0736a26181054149df8984747896d2ee4",
+    "tools/mspm0/debug_attach.JLinkScript": "b7a83b0bf03b6e773bb1e89037b06944f062dde686e4576f2fc29c714c6f834f",
+    "tools/mspm0/flash_guard.JLinkScript": "ea5ac987c7aed7b75ab846fa1293aa78071c707dfb0b4735d81bb59db6af74a1",
+    "tools/mspm0/reset_halt.JLinkScript": "586d3a12bce79199b5e2da041ac0ebbfbe46a215d6ad4326906e0d67728c5992"
+  },
+  "binary_sha256": {
+    "boot.bin": "e14f77d8f86bdb61b8aff61d256942028f9f59756420b550b83ea47d97eca3f8",
+    "app.bin": "ab7a1d729c4187b7e1993fe88d758c9529e85dfc9bd52d4ff25f62ad8b5ed414",
+    "app2.bin": "49095e0be78d888614aa6dfd261cb527b0de49cce96226a297ee3c1e97328168"
+  }
+}

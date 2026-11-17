@@ -1,0 +1,7 @@
+{
+  "name": "Amiga Lighting Controller CAN echo",
+  "device": "MSPM0G3519",
+  "layout": "g3519-dual-bank-v1",
+  "node": 1,
+  "boot_sha256": "e14f77d8f86bdb61b8aff61d256942028f9f59756420b550b83ea47d97eca3f8"
+}

@@ -3,14 +3,37 @@
 #include <esp_system.h>
 #include <string.h>
 #include "esp_ota_ops.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+
+// Standard ESP32 Arduino core 3.3.10 enables these settings.
+// Provision once using a normal USB upload to install its matching bootloader.
+// Subsequent CAN updates replace only the application.
+#if !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "CAN updates require bootloader OTA rollback support"
+#endif
+#if !CONFIG_ESP_TASK_WDT_INIT || !CONFIG_ESP_TASK_WDT_PANIC
+#error "CAN updates require an initialized task watchdog configured to panic/reboot"
+#endif
 
 using CanFwUpdateProtocol::CMD_ID_BASE;
 using CanFwUpdateProtocol::DATA_ID_BASE;
 using CanFwUpdateProtocol::STATUS_ID_BASE;
 
+namespace {
+    esp_task_wdt_user_handle_t updateWatchdog = nullptr;
+    uint32_t bootId = 0;
 
-// Override Arduino's auto-validate of update
+    uint64_t bootUptimeMs() {
+        return uint64_t(esp_timer_get_time()) / 1000;
+    }
+}
+
+// Called by Arduino before setup(), on every boot. A hang in setup() must also
+// reset the device; a pending image will then be rolled back by the bootloader.
 extern "C" bool verifyRollbackLater() {
+    bootId = esp_random();
+    ESP_ERROR_CHECK(esp_task_wdt_add_user("CAN updater poll", &updateWatchdog));
     return true;
 }
 
@@ -31,6 +54,8 @@ CanFwUpdate::CanFwUpdate(uint8_t node_id)
 
 void CanFwUpdate::poll() {
     initializeState();
+    checkConfirmationDeadline();
+    ESP_ERROR_CHECK(esp_task_wdt_reset_user(updateWatchdog));
 
     switch (status_.state) {
         case State::RECEIVING:
@@ -44,10 +69,14 @@ void CanFwUpdate::poll() {
                 ESP.restart();
             break;
 
-        case State::READY:
         case State::PENDING:
+        case State::READY:
+            break;
+
         case State::ROLLBACK:
-            // Confirmation and rollback timeout to be added separately.
+            // An unexpected OTA API failure must not leave the pending image
+            // running indefinitely. The bootloader also rolls back on reset.
+            ESP.restart();
             break;
     }
 }
@@ -56,8 +85,10 @@ void CanFwUpdate::poll() {
 bool CanFwUpdate::handleMessage(const twai_message_t& m) {
 
     initializeState();
+    checkConfirmationDeadline();
 
-    if (m.extd || m.rtr) return false;
+    if (node_id_ == 0 || node_id_ > 31 || m.extd || m.rtr || m.data_length_code > 8)
+        return false;
 
     if (m.identifier == uint32_t(CMD_ID_BASE + node_id_)) {
         if (m.data_length_code > 0) process_command(m);
@@ -75,9 +106,13 @@ bool CanFwUpdate::handleMessage(const twai_message_t& m) {
 
 bool CanFwUpdate::confirmFirmware() {
     initializeState();
+    checkConfirmationDeadline();
 
     if (status_.state != State::READY && status_.state != State::PENDING)
         return false;
+
+    // Idempotent when the client retries a lost confirmation ACK.
+    if (status_.state == State::READY) return true;
 
     esp_ota_img_states_t otaState;
     if (esp_ota_get_state_partition(
@@ -108,8 +143,34 @@ void CanFwUpdate::initializeState() {
                                     otaState == ESP_OTA_IMG_PENDING_VERIFY) {
 
         status_.state = State::PENDING;
-        status_.pendingSinceMs = millis();
     }
+}
+
+void CanFwUpdate::checkConfirmationDeadline() {
+    // Absolute time since boot: neither CAN traffic nor PING extends it.
+    if (status_.state != State::PENDING ||
+        bootUptimeMs() < CanFwUpdateProtocol::CONFIRMATION_TIMEOUT_MS)
+        return;
+
+    status_.state = State::ROLLBACK;
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+    ESP.restart();  // Fallback if the OTA function returns an error.
+}
+
+void CanFwUpdate::publish_ping() {
+    twai_message_t m = {};
+    m.identifier = STATUS_ID_BASE + node_id_;
+    m.data_length_code = 8;
+    m.data[0] = static_cast<uint8_t>(Command::PING);
+    m.data[1] = status_.state == State::PENDING ? 1 : 0;
+    for (int i = 0; i < 4; ++i)
+        m.data[2 + i] = uint8_t(bootId >> (8 * i));
+    // Saturate so a long-running original image doesn't wrap its uptime.
+    const uint64_t seconds = bootUptimeMs() / 1000;
+    const uint16_t uptime = seconds > UINT16_MAX ? UINT16_MAX : uint16_t(seconds);
+    m.data[6] = uint8_t(uptime);
+    m.data[7] = uint8_t(uptime >> 8);
+    twai_transmit(&m, pdMS_TO_TICKS(100));
 }
 
 
@@ -121,6 +182,22 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
     const State curr_state = status_.state;
     State next_state = curr_state;
 
+    // PING reports boot identity in all states without changing a transfer.
+    if (cmd == Command::PING) {
+        if (m.data_length_code == 1) publish_ping();
+        return;
+    }
+
+    if (cmd == Command::CONFIRM) {
+        if (m.data_length_code != 5) return;
+        ResultCode result = ResultCode::BAD_STATE;
+        if (read32(d + 1) == bootId &&
+            (curr_state == State::PENDING || curr_state == State::READY))
+            result = confirmFirmware() ? ResultCode::OK : ResultCode::FLASH_ERROR;
+        publish_confirmation(result);
+        return;
+    }
+
     switch (curr_state) {
         case State::READY:
             switch (cmd) {
@@ -128,22 +205,22 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                     if (m.data_length_code != 5) break;
                     if (beginUpdate(read32(d + 1))) {
                         next_state = State::RECEIVING;
-                        publish_status(cmd, Status::OK);
+                        publish_status(cmd, ResultCode::OK);
                     } else {
                         abortUpdate();
-                        publish_status(cmd, Status::FLASH_ERROR);
+                        publish_status(cmd, ResultCode::FLASH_ERROR);
                     }
                     break;
 
                 case Command::ABORT:
                     // Idempotent: a host can abort even without an active transfer.
                     if (m.data_length_code == 1)
-                        publish_status(cmd, Status::OK);
+                        publish_status(cmd, ResultCode::OK);
                     break;
 
                 case Command::BLOCK:
                 case Command::END:
-                    publish_status(cmd, Status::BAD_STATE);
+                    publish_status(cmd, ResultCode::BAD_STATE);
                     break;
 
                 default:
@@ -160,10 +237,10 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                     next_state = State::READY;
                     if (beginUpdate(read32(d + 1))) {
                         next_state = State::RECEIVING;
-                        publish_status(cmd, Status::OK);
+                        publish_status(cmd, ResultCode::OK);
                     } else {
                         abortUpdate();
-                        publish_status(cmd, Status::FLASH_ERROR);
+                        publish_status(cmd, ResultCode::FLASH_ERROR);
                     }
                     break;
 
@@ -173,11 +250,11 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                     const uint16_t len = read16(d + 5);
 
                     if (offset != status_.committed) {
-                        publish_status(cmd, Status::BAD_OFFSET);
+                        publish_status(cmd, ResultCode::BAD_OFFSET);
                         break;
                     }
                     if (!len || len > kBlockBytes || len > status_.expected - status_.committed) {
-                        publish_status(cmd, Status::BAD_STATE);
+                        publish_status(cmd, ResultCode::BAD_STATE);
                         break;
                     }
 
@@ -186,30 +263,30 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                     status_.nextSeq = 0;
                     status_.blockReceiving = true;
                     status_.lastActivityMs = millis();
-                    publish_status(cmd, Status::OK);
+                    publish_status(cmd, ResultCode::OK);
                     break;
                 }
 
                 case Command::END:
                     if (m.data_length_code != 5) break;
                     if (status_.blockReceiving || status_.committed != status_.expected) {
-                        publish_status(cmd, Status::BAD_STATE);
+                        publish_status(cmd, ResultCode::BAD_STATE);
                         break;
                     }
                     if ((status_.crc ^ 0xFFFFFFFFU) != read32(d + 1)) {
-                        publish_status(cmd, Status::CRC_ERROR);
+                        publish_status(cmd, ResultCode::CRC_ERROR);
                         abortUpdate();
                         next_state = State::READY;
                         break;
                     }
                     if (!Update.end()) {
-                        publish_status(cmd, Status::FLASH_ERROR);
+                        publish_status(cmd, ResultCode::FLASH_ERROR);
                         abortUpdate();
                         next_state = State::READY;
                         break;
                     }
 
-                    publish_status(cmd, Status::OK);
+                    publish_status(cmd, ResultCode::OK);
                     status_.rebootAtMs = millis() + 1000;
                     next_state = State::REBOOTING;
                     break;
@@ -218,7 +295,7 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                     if (m.data_length_code != 1) break;
                     abortUpdate();
                     next_state = State::READY;
-                    publish_status(cmd, Status::OK);
+                    publish_status(cmd, ResultCode::OK);
                     break;
 
                 default:
@@ -228,13 +305,12 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
 
         case State::PENDING:
             // The new image must be confirmed before accepting another update.
-            // PING and CONFIRM commands will be handled here next.
             switch (cmd) {
                 case Command::BEGIN:
                 case Command::BLOCK:
                 case Command::END:
                 case Command::ABORT:
-                    publish_status(cmd, Status::BAD_STATE);
+                    publish_status(cmd, ResultCode::BAD_STATE);
                     break;
                 default:
                     break;
@@ -249,7 +325,7 @@ void CanFwUpdate::process_command(const twai_message_t& m) {
                 case Command::BLOCK:
                 case Command::END:
                 case Command::ABORT:
-                    publish_status(cmd, Status::BAD_STATE);
+                    publish_status(cmd, ResultCode::BAD_STATE);
                     break;
                 default:
                     break;
@@ -272,7 +348,7 @@ void CanFwUpdate::process_data(const twai_message_t& m) {
 
     if (m.data[0] != status_.nextSeq) {
         status_.blockReceiving = false;
-        publish_status(cmd, Status::BAD_SEQUENCE);
+        publish_status(cmd, ResultCode::BAD_SEQUENCE);
         return;
     }
 
@@ -282,7 +358,7 @@ void CanFwUpdate::process_data(const twai_message_t& m) {
     // Exactly 7 bytes per non-final frame, exactly remaining bytes on final frame.
     if (m.data_length_code != 1 + len) {
         status_.blockReceiving = false;
-        publish_status(cmd, Status::BAD_SEQUENCE);
+        publish_status(cmd, ResultCode::BAD_SEQUENCE);
         return;
     }
     memcpy(block_ + status_.blockUsed, m.data + 1, len);
@@ -291,11 +367,9 @@ void CanFwUpdate::process_data(const twai_message_t& m) {
     status_.lastActivityMs = millis();
     if (status_.blockUsed != status_.blockLen) return;
     status_.blockReceiving = false;
-    uint32_t start = millis();
     size_t written = Update.write(block_, status_.blockLen);
-    Serial.printf("Flash write: %lu ms\r\n", millis() - start);
     if (written != status_.blockLen) {
-        publish_status(cmd, Status::FLASH_ERROR);
+        publish_status(cmd, ResultCode::FLASH_ERROR);
         abortUpdate();
         return;
     }
@@ -307,7 +381,7 @@ void CanFwUpdate::process_data(const twai_message_t& m) {
             status_.crc = (status_.crc >> 1) ^ ((status_.crc & 1U) ? 0xEDB88320U : 0U);
     }
     status_.committed += status_.blockLen;
-    publish_status(cmd, Status::OK);
+    publish_status(cmd, ResultCode::OK);
 }
 
 
@@ -345,18 +419,34 @@ void CanFwUpdate::abortUpdate() {
     status_.crc = 0xFFFFFFFFU;
 }
 
-void CanFwUpdate::publish_status(Command cmd, Status status) {
+void CanFwUpdate::publish_status(Command cmd, ResultCode result) {
     twai_message_t m = {};
     m.identifier = STATUS_ID_BASE + node_id_;
     m.data_length_code = 6;
     m.data[0] = static_cast<uint8_t>(cmd);
-    m.data[1] = static_cast<uint8_t>(status);
+    m.data[1] = static_cast<uint8_t>(result);
     for (int i = 0; i < 4; ++i) {
         m.data[2 + i] = uint8_t(status_.committed >> (8 * i));
     }
     twai_transmit(&m, pdMS_TO_TICKS(100));
 }
 
+void CanFwUpdate::publish_confirmation(ResultCode result) {
+    twai_message_t m = {};
+    m.identifier = STATUS_ID_BASE + node_id_;
+    m.data_length_code = 6;
+    m.data[0] = static_cast<uint8_t>(Command::CONFIRM);
+    m.data[1] = static_cast<uint8_t>(result);
+    for (int i = 0; i < 4; ++i)
+        m.data[2 + i] = uint8_t(bootId >> (8 * i));
+    twai_transmit(&m, pdMS_TO_TICKS(100));
+}
+
+
+
+/////////////
+// HELPERS //
+/////////////
 
 uint16_t CanFwUpdate::read16(const uint8_t *p) {
     return uint16_t(p[0]) |

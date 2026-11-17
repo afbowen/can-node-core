@@ -1,0 +1,97 @@
+/* Diagnostic only: TI ROM DSSM Wait for Debug, never flash programming.
+ * TI SLAAEO5 sections 3.2/4.1/4.2; no runtime firmware changes.
+ */
+int ConfigTargetSettings(void) {
+    JLINK_SkipInitECCRAMOnConnect = 1;
+    return 0;
+}
+int ResetTarget(void) {
+    U32 id;
+    U32 flags;
+    U32 reply;
+    U32 control;
+    int count;
+    if ((JLINK_MEM_ReadU32(0xE000EDF0) & 0x00020003) != 0x00020003) {
+        JLINK_SYS_Report("Refusing reset: CPU must already be halted.");
+        return -1;
+    }
+    if (JLINK_MEM_ReadU32(0x41C00014) != 0xAABBAABB) {
+        JLINK_SYS_Report("Refusing reset: unexpected debug-hold/NONMAIN policy.");
+        return -1;
+    }
+    JLINK_CORESIGHT_WriteDP(2, 0x020000F0);
+    id = JLINK_CORESIGHT_ReadAP(3);
+    JLINK_CORESIGHT_WriteDP(2, 0x02000000);
+    flags = JLINK_CORESIGHT_ReadAP(1);
+    if ((id != 0x002E0000) || (flags & 1)) {
+        JLINK_CORESIGHT_WriteDP(2, 0);
+        JLINK_SYS_Report("Refusing reset: wrong SEC-AP or pending mailbox command.");
+        return -1;
+    }
+    /* Consume an old response; stage only 0x0206 (Wait for Debug). */
+    reply = JLINK_CORESIGHT_ReadAP(2);
+    JLINK_CORESIGHT_WriteAP(1, 0x0206);
+    JLINK_CORESIGHT_WriteAP(0, 0);
+    flags = JLINK_CORESIGHT_ReadAP(1);
+    JLINK_CORESIGHT_WriteDP(2, 0);
+    JLINK_SYS_Report1("Staged DSSM TXCTL: ", flags);
+    if (flags != 0x0207) {
+        JLINK_SYS_Report("Refusing reset: Wait for Debug command not staged.");
+        return -1;
+    }
+    /* A 20 ms nRESET pulse is BOOTRST, not the >1 s POR that clears DSSM. */
+    JLINK_TIF_ActivateTargetReset();
+    JLINK_SYS_Sleep(20);
+    JLINK_TIF_ReleaseTargetReset();
+    /* Poll the ROM acknowledgment without releasing its reset-wait state. */
+    JLINK_CORESIGHT_WriteDP(2, 0x02000000);
+    flags = 0;
+    count = 0;
+    while (((flags & 1) == 0) && (count < 100)) {
+        JLINK_SYS_Sleep(10);
+        flags = JLINK_CORESIGHT_ReadAP(3);
+        count += 1;
+    }
+    reply = JLINK_CORESIGHT_ReadAP(2);
+    flags = JLINK_CORESIGHT_ReadAP(3);
+    JLINK_SYS_Report1("DSSM RXCTL: ", flags);
+    JLINK_SYS_Report1("DSSM RXDATA: ", reply);
+    if ((flags != 0x06) || (reply != 0x00010003)) {
+        JLINK_CORESIGHT_WriteDP(2, 0);
+        JLINK_SYS_Report("ROM acknowledgment failed. Stop; do not retry or program.");
+        return -1;
+    }
+    JLINK_CORESIGHT_WriteDP(2, 0x04000000);
+    control = JLINK_CORESIGHT_ReadAP(0);
+    JLINK_SYS_Report1("ROM-held DPREC0: ", control);
+    JLINK_CORESIGHT_WriteDP(2, 0);
+    if ((control & 0x00020000) == 0) {
+        JLINK_SYS_Report("Refusing release: ROM Wait for Debug is not holding reset.");
+        return -1;
+    }
+    /* Establish debug halt before TI's W1C INRST handshake releases wait.
+     * Leave Wait-for-Debug mode enabled and retain all unrelated PWR-AP bits.
+     */
+    JLINK_MEM_WriteU32(0xE000EDF0, 0xA05F0003);
+    JLINK_MEM_WriteU32(0xE000EDFC, JLINK_MEM_ReadU32(0xE000EDFC) | 1);
+    JLINK_CORESIGHT_WriteDP(2, 0x04000000);
+    JLINK_CORESIGHT_WriteAP(0, control | 0x00020000);
+    JLINK_CORESIGHT_WriteDP(2, 0);
+    JLINK_SYS_Sleep(10);
+    flags = JLINK_MEM_ReadU32(0xE000EDF0);
+    JLINK_SYS_Report1("Final DHCSR: ", flags);
+    JLINK_SYS_Report1("Final SECSTATUS: ", JLINK_MEM_ReadU32(0x400B2048));
+    if ((flags & 0x00020003) != 0x00020003) {
+        JLINK_SYS_Report("Halt not established. Stop; do not program.");
+        return -1;
+    }
+    if (JLINK_MEM_ReadU32(0x400B2048) != 4) {
+        JLINK_SYS_Report("Pre-CSC security state not established. Stop; do not program.");
+        return -1;
+    }
+    return 0;
+}
+int HandleBeforeFlashProg(void) {
+    JLINK_SYS_Report("Reset investigation forbids flash programming.");
+    return -1;
+}

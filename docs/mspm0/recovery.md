@@ -23,8 +23,9 @@ python3 third_party/can-fw-update/tools/commission.py inspect \
 
 This deliberately **halts** execution and leaves it halted. It reads full main
 flash, data flash through the debug alias, NONMAIN, factory data and security
-state. It retains raw logical and normalized physical main images, compares
-before/after reads, and BLANKVERIFYs every 8-byte journal word. CLEARSTATUS and
+state. Host memory caching is disabled so readback comes from the target. It
+retains raw logical and normalized physical main images, compares before/after
+reads, and BLANKVERIFYs every 8-byte journal word. CLEARSTATUS and
 BLANKVERIFY do not erase or program. Raw all-ones bytes are not evidence of blank
 ECC. Factory trace data is a binding reference, not a guaranteed unique board
 serial; label the board and confirm the physical setup as well as the probe.

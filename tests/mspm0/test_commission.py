@@ -238,6 +238,7 @@ class CommissionTests(unittest.TestCase):
             c.write_json(directory / 'snapshot.json', {'secstatus': 4, 'blank_status': statuses})
 
         def runner(probe, directory, commands, script, verifies):
+            self.assertLess(commands.index('exec SetEnableMemCache = 0'), commands.index('connect'))
             self.assertEqual(commands.count('r'), 1)
             self.assertNotIn('g', commands)
             self.assertFalse(any(re.match(r'(?i)erase|w[1248] ', cmd) for cmd in commands))

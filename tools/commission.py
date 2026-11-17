@@ -191,7 +191,8 @@ def run_jlink(probe, directory, commands, script, verifies=0):
 
 def attach_commands():
     return ['exec SetRestartOnClose = 0', 'exec SetSkipDebugDeInit = 1',
-            'exec InhibitConnectRetries = 1', 'exec DisableFlashBPs', 'connect', 'h']
+            'exec InhibitConnectRetries = 1', 'exec DisableFlashBPs',
+            'exec SetEnableMemCache = 0', 'connect', 'h']
 
 
 def inspect(probe, directory, board):

@@ -70,6 +70,25 @@ images, metadata, identity/mapping and checksums locally.
 
 ## Outstanding qualification
 
+Fresh-board inspection identified a host verification defect: erased MAIN flash
+returned differing bytes between uncached reads, including at 500 kHz SWD.
+[SEGGER documents that erased MSPM0 flash has no fixed read value](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check)
+and requires the controller's blank check. Therefore the current utility's
+whole-flash byte comparisons and all-FF fresh-main predicate are unsuitable for
+erased regions. This observation does not establish a cable or silicon fault.
+
+Commissioning remains blocked. Before programming, correct host verification to
+use hardware BLANKVERIFY for erased words and byte verification for programmed
+words, retaining raw captures and blank-state evidence. Do not normalize arbitrary
+read differences or accept programmed all-ones words as blank. The captured factory
+SECSTATUS was 1 (INITDONE, no CSC); explicit factory-state/reset qualification is
+also still required. Keep the installed-CSC guards unchanged. No reset, erase or
+programming was requested during these inspection attempts; the reset diagnostic
+was skipped because readback validation stopped first. All 256 journal words
+passed hardware BLANKVERIFY. NONMAIN/factory/data reads matched, but no complete
+provisioning reference or plan has been accepted.
+
+
 Fresh-device commissioning using the new utility is a checkpoint, not a passed
 hardware test. Its initial blank-vector reset/entry state must be checked before
 any write. After reviewed provisioning, validate normal boot, genuine replies,

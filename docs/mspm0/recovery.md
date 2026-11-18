@@ -73,10 +73,20 @@ Plans are invalid after modifying their artifacts or tool/guard sources.
 **Fresh-board checkpoint:** review the plan, the original backups, the correct
 physical board/probe, power and NRST. First exercise the existing read-only ROM
 reset procedure below against the blank device and compare flash with the saved
-snapshot. The bootstrap guard expects PC `0xfffffffe` from erased vectors; that
-behavior is unvalidated. Stop if ROM instead halts elsewhere. Do not accept an
-arbitrary ROM/RAM PC, guess a replacement PC, change NONMAIN or relax guards to
-get past a mismatch. This is the outstanding initial-device qualification.
+snapshot. **The current programming path is blocked on factory devices.** A
+read-only J-Link V9.32 qualification completed the DSSM handshake, then halted at
+ROM PC `0x01000004` with SECSTATUS `1`, FWEPROTMAIN `0` and FWPROTMAINDATA `0`.
+The existing reset guard rejected this state before any flash operation.
+
+TI's [SLAU846F, BOOTCFG5 and section 4.2](https://www.ti.com/lit/ug/slau846/slau846.pdf)
+explains that factory CSCEXISTS `AABB` means no CSC and INITDONE already set.
+Requiring CSC-enabled SECSTATUS `4` before the final NONMAIN provisioning step
+is therefore incorrect. The bootstrap PC assumption `0xfffffffe` also did not
+match the observed ROM reset halt. Factory commissioning needs a separately
+qualified reset/permission check through the final NONMAIN write; the installed
+CSC reset and repair guards must remain unchanged. Do not whitelist an arbitrary
+ROM/RAM PC, change NONMAIN early, or relax the existing guards to bypass this
+checkpoint. No commissioning writes have been hardware validated yet.
 
 Only after that review and explicit provisioning authorization, programming is:
 

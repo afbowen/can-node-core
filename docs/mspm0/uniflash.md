@@ -2,8 +2,9 @@
 
 **Basic native erase/program/verify is qualified on the LP-MSPM0G3519.**
 The standalone UniFlash `BlankCheck` timeout does not block this workflow.
-The fresh Amiga PCB remains disconnected. Its commissioning, DATA/journal loading
-and NONMAIN activation have not yet been qualified with UniFlash.
+Full commissioning is **not yet qualified**. The next target is the fresh Amiga
+PCB, using the LaunchPad's XDS110 externally and the unchanged Amiga binaries.
+No LaunchPad clock port or CAN hardware is needed. Amiga flash remains untouched.
 
 The validated updater sources, binaries, flash layout, CAN protocol and recovery
 guards are unchanged. J-Link commissioning development remains frozen.
@@ -39,9 +40,9 @@ It does not embed an erase policy. Always supply that policy explicitly.
 
 The second SDK example loaded MAIN `0x0–0x90f` and its RAM sections; native erase
 was limited to MAIN `0x0–0xbff`. Its own test erases sector `0x1000–0x13ff` and
-programs one 8-byte word there. The LaunchPad is left running this example's
-red LED1 success loop. These are disposable LaunchPad test regions, not the
-Amiga provisioning layout.
+programs one 8-byte word there. Its red LED1 success loop completed before the
+subsequent placement check below. These are
+disposable LaunchPad test regions.
 
 Both examples are copied into an ignored build directory before building;
 SDK sources are not modified. NONMAIN stayed byte-for-byte identical, SHA256
@@ -107,6 +108,48 @@ but configured read/reset/program/verify commands exited normally.
 
 ## Minimum additional CSC/journal qualification
 
+The initial LaunchPad placement check programmed **upper CSC**, at
+`0x40000–0x42b6f`, erasing only MAIN `0x40000–0x42bff`. TI full verification and
+exact readback passed with the pinned CSC SHA256. Hardware BLANKVERIFY confirmed
+its literal all-FF word at `0x429e0` was programmed. NONMAIN remained unchanged;
+all 256 journal words remained genuinely blank.
+
+The PC guard stopped the next operation: PC changed from SRAM to `0x762` in the
+SDK example despite disabled flash-reset settings. TI's bundled DSS API documents
+that `loadProgram`/`loadBinaryProgram` automatically Restart; the installed G3519
+GEL `OnRestart` explicitly invokes System Reset. This is a documented reset
+hazard consistent with the observation; the CLI's internal call sequence was not
+traced. Do not infer absence of resets from the two flash-reset settings alone.
+
+The qualified host path uses TI **`memory.loadBinaryProgram` for flash**, with
+both flash-reset settings and both auto-run-on-restart/reset settings disabled.
+`loadRaw(..., 32, false)` is used only for the SRAM diagnostic: the debugger's
+read-only flash map rejects it for flash. Type 8 expands bytes into target words
+and must not be used for the RAM image.
+
+The complete guarded native operation passed an **app1 → app2 → app1** sequence
+at `0x44000`, erasing only `0x44000–0x46bff`. Build-ID transitions required erase
+in both directions. Exact payload readback and complete before/after MAIN, DATA,
+NONMAIN/OTP and blank maps matched; literal FF words were programmed and unused
+space stayed blank. A complete stage took **9.9 seconds**, including both captures.
+
+Before every write the exact, verified diagnostic completion PC is required. TI
+leaves its own flash algorithm halted in lower SRAM after loading; that context
+is accepted only immediately after the native call. Halt, SECSTATUS `1`, normal
+mapping, zero MAIN/DATA firewalls and an inactive watchdog were verified. The
+private SRAM parking loop remained safe across disconnect; no runtime firmware
+workaround was introduced. The original lower SDK image remains intact, upper
+CSC/app1 are staged but not booted, and CSC remains disabled in NONMAIN.
+
+The 64-byte DATA/journal write, NONMAIN activation, application boot and CAN
+acceptance remain unqualified with UniFlash. They will be tested on the Amiga,
+using its hardware-validated firmware and clock/pin configuration.
+
+The new native path below is prepared and tested through MAIN programming; complete factory
+programming and recovery remain **pending hardware qualification on the Amiga**.
+Use the [external-XDS110 commissioning procedure](uniflash-commissioning.md) for
+the reviewed wiring, offline build, per-device plan and short connector holds.
+
 Keep the existing guards and reusable `commission.py` validation logic. There is
 no need for another generic programmer layer or a custom flash driver.
 
@@ -132,7 +175,13 @@ no need for another generic programmer layer or a custom flash driver.
    existing BCR/BSL CRC validation and `patch_nonmain()`. The permitted value changes
    remain CSC `0x41c00018`, bank-swap policy `0x41c0001a` (AABB→FFFF) and BCR CRC
    `0x41c000b4`. All other policies, debug/recovery access and BSL remain preserved.
-   Program a NONMAIN-only artifact through one TI-native erase/program operation,
+   Back up both NONMAIN sectors, but program only the first 1 KiB configuration
+   sector. The second sector is OTP: it can never be erased and becomes read-only
+   after INITDONE (TI SLAAEO4 §2.3 / SLAU846F §4.4.6). A read-only qualification
+   confirmed BLANKVERIFY errors beginning at `0x41c00400`; the old 2 KiB payload
+   assumption was corrected before any NONMAIN programming. OTP is preserved
+   through stable exact reads, without claiming it is blank.
+   Program the 1 KiB configuration-only artifact through one TI-native erase/program operation,
    with no reset while it is empty, and verify before deliberate activation.
    This NONMAIN step was **not performed** in LaunchPad qualification.
 

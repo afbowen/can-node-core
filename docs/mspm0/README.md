@@ -7,6 +7,9 @@ Both use the unchanged root `protocol.json` and `host/flash.py`.
 
 [Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash proposal](uniflash.md)
 
+[External XDS110 commissioning](uniflash-commissioning.md) is prepared for fresh
+Amiga qualification; hardware activation/CAN acceptance remain pending.
+
 J-Link fresh-board commissioning is stopped with an unvalidated capture path.
 Use the linked validation status and TI-native workflow proposal before planning
 further provisioning. The embedded runtime remains the validated implementation.

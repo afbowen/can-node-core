@@ -97,7 +97,7 @@ Require SECSTATUS exactly `1`, FWEPROTMAIN/FWPROTMAINDATA zero and a halted CPU.
 On the inspected blank G3519, the ROM reset halt is PC `0x01000004`; after the
 lower CSC is programmed, require its exact reset entry (`0x170c` for the pinned
 binary). Stop on any different state, additional reset or unexpected execution.
-The factory guard never accepts a RAM PC. Installed-CSC repair continues to
+The J-Link factory guard never accepts a RAM PC. Installed-CSC repair continues to
 require SECSTATUS `4` and the original reset/flash guards unchanged.
 
 The programmer-independent commissioning sequence follows TI's
@@ -144,7 +144,7 @@ or normal boot follows. One bounded `loadfile ... noreset` per BOOTRST session:
 | 3 | Application B | Actual binary length at `0x44000` |
 | 4 | Application A | Same application at `0x4000` |
 | 5 | Initial journal | **64 bytes** at `0x41d03800`, generation 1/boot 0, confirmed A |
-| 6 | NONMAIN | Preserved 2 KiB image at `0x41c00000`, with only the approved patch |
+| 6 | NONMAIN configuration | Preserved 1 KiB at `0x41c00000`, with only the approved patch; second 1 KiB OTP is never written |
 
 Each operation verifies the exact preimage and full expected postimage using
 hardware blank state and exact programmed data: both main banks, all data,
@@ -161,9 +161,15 @@ padding or an entire journal image. An occupied all-ones word fails the check.
 BCR and BSL signatures/JAMCRCs must both be valid before preparing a plan.
 NONMAIN configuration values change only `0x41c00018` (CSC), `0x41c0001a` (swap), both AABB→FFFF,
 and the BCR JAMCRC at `0x41c000b4`. All other bytes are preserved, including debug,
-BSL, passwords and static/security policy. The existing whole 2 KiB NONMAIN write
-may program previously blank reserved words as literal FF; its final word map
-records that occupancy. Only the reviewed BCR fields/checksum change in value. No mass/factory erase command exists.
+BSL, passwords and static/security policy. The programming payload is restricted
+to the first **1 KiB configuration sector**. The full 2 KiB remains backed up and
+compared, but `0x41c00400–0x41c007ff` is the hardware monotonic-counter OTP sector:
+it can never be erased and becomes read-only after INITDONE. It must not appear
+in a programming payload. This corrects the earlier 2 KiB programming assumption;
+old plans are rejected by tool/hash/scope checks. Native hardware blank maps cover
+only the configuration sector; OTP is preserved through stable exact reads,
+without claiming it is blank. See [TI SLAAEO4 §2.3](https://www.ti.com/lit/pdf/slaaeo4).
+Only the reviewed BCR fields/checksum change in value. No mass/factory erase command exists.
 Initial NONMAIN provisioning is not power-failure qualified; dual-bank app
 recovery does not make a torn NONMAIN erase safe.
 

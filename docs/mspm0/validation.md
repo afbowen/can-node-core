@@ -114,6 +114,38 @@ scope and XDS110 restoration remain to qualify. No NONMAIN provisioning was
 performed; the Amiga PCB remained disconnected. The existing CSC repair procedure
 remains the previously validated J-Link path.
 
+The subsequent LaunchPad check programmed only upper CSC at `0x40000`, with
+native full verification, exact readback and a genuinely programmed literal-FF
+word. A PC guard stopped further programming when TI's program loader returned
+to SDK code despite disabled flash-reset settings. NONMAIN remained unchanged;
+all 256 journal words remained genuinely blank. No application placement,
+64-byte journal programming or NONMAIN activation is claimed from this test.
+
+The corrected native path uses TI DSS `loadBinaryProgram` for flash, disabling
+both flash-reset settings and both auto-run-on-restart/reset settings. It uses
+`loadRaw(..., 32, false)` only for the RAM diagnostic and preserves the debugger's
+read-only flash map. Its complete guarded app1 → app2 → app1 test at `0x44000`
+passed, with erase-required transitions, exact bytes and all before/after blank
+maps matching. Lower SDK/CSC, DATA/journal and both NONMAIN sectors were preserved.
+A complete stage took 9.9 seconds. Before every write the verified diagnostic
+completion PC is required; only after the native call is TI's halted lower-SRAM
+algorithm accepted. A verified private SRAM loop keeps application code out of
+execution across debug disconnect. Security/mapping/firewall and watchdog checks
+passed; installed-CSC repair guards and runtime firmware remain unchanged.
+
+The externally connected fresh Amiga still needs complete hardware qualification,
+including journal, NONMAIN activation and CAN acceptance. Offline tests pass
+**97 MSPM0 tests and 19 ESP32/client tests**, with pinned runtime source/binary
+equivalence intact.
+
+The complete read-only scan then exposed an incorrect NONMAIN assumption:
+BLANKVERIFY errors began at `0x41c00400`. TI SLAAEO4 §2.3 and SLAU846F §4.4.6
+identify the second 1 KiB as the nonerasable hardware monotonic-counter OTP
+sector, read-only after INITDONE. The commissioning payload now covers only
+`0x41c00000–0x41c003ff`; the second sector is read/compared and never included
+in a write or blank command. The full 2 KiB backup is retained. No NONMAIN
+programming was attempted during these checks; runtime firmware is unchanged.
+
 After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
 replies, cold-start persistence, updates in both directions and rollback checks.
 A successful build, model test or CRC alone is not hardware validation. Another

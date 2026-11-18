@@ -15,6 +15,7 @@ import zlib
 ROOT = Path(__file__).resolve().parent
 SUPPORT = ROOT / "mspm0"
 BOOT = 0x4000
+NONMAIN_CONFIG_SIZE = 0x400  # The second 1 KiB is read-only OTP after INITDONE.
 BCR_SIZE, BCR_CRC, CSC_OFFSET, SWAP_OFFSET = 184, 180, 24, 26
 BANK = 0x40000
 JOURNAL = 0x41D03800
@@ -27,6 +28,17 @@ STAGES = [('lower-csc', 'boot.bin', 0), ('upper-csc', 'boot.bin', BANK),
 HELPERS = [ROOT / 'commission.py', SUPPORT / 'reset_halt.JLinkScript',
            SUPPORT / 'flash_guard.JLinkScript', SUPPORT / 'debug_attach.JLinkScript',
            SUPPORT / 'flash_verify.JLinkScript']
+UNIFLASH_HELPERS = [ROOT / 'commission.py', ROOT / 'commission_uniflash.py',
+                   SUPPORT / 'uniflash_factory.js', SUPPORT / 'blank_check.c',
+                   SUPPORT / 'blank_check.lds', SUPPORT / 'mspm0g3519-xds110.ccxml']
+
+
+def plan_helpers(programmer):
+    if programmer == 'jlink':
+        return HELPERS
+    if programmer == 'uniflash':
+        return UNIFLASH_HELPERS
+    raise ValueError('Unknown programmer')
 
 
 def sha(data):
@@ -123,7 +135,10 @@ def read_regions(directory):
             raise ValueError('Incomplete read: ' + name)
         if name != 'factory.bin':
             mask = (directory / map_name(name)).read_bytes()
-            if len(mask) != size // 8 or any(value not in (0, 1) for value in mask):
+            lengths = {size // 8}
+            if name == 'nonmain.bin':
+                lengths.add(NONMAIN_CONFIG_SIZE // 8)  # OTP is preserved by readback, never blank-scanned.
+            if len(mask) not in lengths or any(value not in (0, 1) for value in mask):
                 raise ValueError('Incomplete/invalid hardware blank map: ' + name)
             for word, blank in enumerate(mask):
                 if blank and result[name][word * 8:word * 8 + 8] != b'\xff' * 8:
@@ -322,10 +337,11 @@ def expected_states(original, boot, app, journal, nonmain):
     return states
 
 
-def write_scope(directory):
+def write_scope(directory, programmer='jlink'):
     return [{'stage': stage, 'address': hex(address),
              'length': (directory / name).stat().st_size,
-             'erase_sectors': [hex(a) for a in range(address, address + (directory / name).stat().st_size, 1024)]}
+             'erase_sectors': [] if programmer == 'uniflash' and address == JOURNAL else
+                 [hex(a) for a in range(address, address + (directory / name).stat().st_size, 1024)]}
             for stage, name, address in STAGES]
 
 
@@ -339,12 +355,16 @@ def nonmain_changes(original, proposed):
 def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
     validate_board(board)
     snapshot = json.loads((snapshot_dir / 'snapshot.json').read_text())
+    programmer = snapshot.get('programmer', 'jlink')
+    helpers = plan_helpers(programmer)
     if snapshot['board'] != board:
         raise ValueError('Snapshot belongs to a different board profile')
     contents = read_regions(snapshot_dir)
     if snapshot['files'] != {n: sha(v) for n, v in contents.items()}:
         raise ValueError('Snapshot hashes do not match')
     validate_fresh(contents, snapshot)
+    if programmer == 'uniflash' and len(contents['nonmain.blank']) != NONMAIN_CONFIG_SIZE // 8:
+        raise ValueError('Native NONMAIN blank map must exclude the read-only OTP sector')
     boot, app = boot_path.read_bytes(), app_path.read_bytes()
     if sha(boot) != board['boot_sha256']:
         raise ValueError('CSC differs from the reviewed board profile')
@@ -352,7 +372,7 @@ def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
     node, build = validate_image(app)
     if node != board['node']:
         raise ValueError('Application node differs from the board/CSC profile')
-    nonmain = patch_nonmain(contents['nonmain.bin'], schema_path.read_bytes())
+    nonmain = patch_nonmain(contents['nonmain.bin'], schema_path.read_bytes())[:NONMAIN_CONFIG_SIZE]
     directory.mkdir(parents=True, mode=0o700)
     backup = directory / 'original'
     backup.mkdir()
@@ -364,19 +384,30 @@ def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
                        'nonmain-proposed.bin': nonmain,
                        'schema.bin': schema_path.read_bytes()}.items():
         (directory / name).write_bytes(data)
+    if programmer == 'uniflash':
+        from commission_uniflash import validate_helper
+        validate_helper(snapshot_dir)
+        for name in ('blank_check.elf', 'blank_check.bin'):
+            data = (snapshot_dir / name).read_bytes()
+            if sha(data) != snapshot['helper_sha256'][name]:
+                raise ValueError('RAM diagnostic changed since inspection')
+            (directory / name).write_bytes(data)
     manifest = {
         'format': 2, 'status': 'FRESH BOARD PLAN; no hardware writes performed',
         'probe': snapshot['probe'], 'board': board, 'node': node, 'build_id': build,
-        'helpers': {str(p.relative_to(ROOT.parent)): sha(p.read_bytes()) for p in HELPERS},
+        'programmer': programmer,
+        'helpers': {str(p.relative_to(ROOT.parent)): sha(p.read_bytes()) for p in helpers},
         'files': {str(p.relative_to(directory)): sha(p.read_bytes())
                   for p in sorted(directory.rglob('*')) if p.is_file()},
         'nonmain_changes': nonmain_changes(contents['nonmain.bin'], nonmain),
-        'writes': write_scope(directory),
+        'writes': write_scope(directory, programmer),
         'precautions': ['Initial bootstrap lower CSC first: empty boards only.',
                         'One noreset load per verified BOOTRST; leave halted.',
                         'Only 64 journal bytes; NONMAIN preserved patch last.',
                         'No automatic retry, erase command or recovery of a torn write.',
                         'Factory CSC remains disabled through verification; enable NONMAIN last.']}
+    if programmer == 'uniflash':
+        manifest['precautions'][1] = 'TI native flash loader with auto-run/reset options disabled; verified diagnostic before writes, halted native algorithm after; private SRAM parking before disconnect.'
     write_json(directory / 'plan.json', manifest)
     digest = sha((directory / 'plan.json').read_bytes())
     (directory / 'APPROVAL.txt').write_text(digest + '\n')
@@ -389,19 +420,23 @@ def load_plan(directory, approval=None):
     if approval is not None and approval != sha(manifest_bytes):
         raise ValueError('Explicit approval must equal the complete plan SHA256')
     manifest = json.loads(manifest_bytes)
+    programmer = manifest.get('programmer', 'jlink')
+    helpers = plan_helpers(programmer)
     if manifest['format'] != 2:
         raise ValueError('Unknown plan format')
     required = {'original/' + name for name in list(REGIONS) + [map_name(n) for n in REGIONS if n != 'factory.bin']} | {
         'snapshot.json', 'boot.bin', 'app.bin', 'journal-record.bin',
         'nonmain-proposed.bin', 'schema.bin'}
+    if programmer == 'uniflash':
+        required |= {'blank_check.elf', 'blank_check.bin'}
     if set(manifest['files']) != required:
         raise ValueError('Incomplete/unexpected plan artifacts')
     for name, digest in manifest['helpers'].items():
-        if name not in {str(p.relative_to(ROOT.parent)) for p in HELPERS}:
+        if name not in {str(p.relative_to(ROOT.parent)) for p in helpers}:
             raise ValueError('Unknown helper in plan')
         if sha((ROOT.parent / name).read_bytes()) != digest:
             raise ValueError('Tool/guard changed since review: ' + name)
-    if set(manifest['helpers']) != {str(p.relative_to(ROOT.parent)) for p in HELPERS}:
+    if set(manifest['helpers']) != {str(p.relative_to(ROOT.parent)) for p in helpers}:
         raise ValueError('Incomplete guard references')
     for name, digest in manifest['files'].items():
         path = (directory / name).resolve()
@@ -409,7 +444,17 @@ def load_plan(directory, approval=None):
             raise ValueError('Plan artifact changed: ' + name)
     original = read_regions(directory / 'original')
     snapshot = json.loads((directory / 'snapshot.json').read_text())
+    if snapshot.get('programmer', 'jlink') != programmer:
+        raise ValueError('Snapshot programmer differs from plan')
+    if programmer == 'uniflash':
+        from commission_uniflash import validate_helper
+        validate_helper(directory)
+        if snapshot['helper_sha256'] != {n: sha((directory / n).read_bytes())
+                                       for n in ('blank_check.elf', 'blank_check.bin')}:
+            raise ValueError('RAM diagnostic differs from inspection')
     validate_fresh(original, snapshot)
+    if programmer == 'uniflash' and len(original['nonmain.blank']) != NONMAIN_CONFIG_SIZE // 8:
+        raise ValueError('Native NONMAIN blank map must exclude the read-only OTP sector')
     if manifest['probe'] != snapshot['probe'] or snapshot['files'] != {n: sha(v) for n, v in original.items()}:
         raise ValueError('Snapshot identity/hash references changed')
     board = validate_board(manifest['board'])
@@ -422,9 +467,9 @@ def load_plan(directory, approval=None):
     if validate_image(app) != (board['node'], manifest['build_id']) or (directory / 'journal-record.bin').read_bytes() != initial_journal(app)[:64]:
         raise ValueError('Application node or initial journal is inconsistent')
     if (directory / 'nonmain-proposed.bin').read_bytes() != patch_nonmain(
-            original['nonmain.bin'], (directory / 'schema.bin').read_bytes()):
+            original['nonmain.bin'], (directory / 'schema.bin').read_bytes())[:NONMAIN_CONFIG_SIZE]:
         raise ValueError('NONMAIN patch differs from the reviewed fields')
-    if manifest['writes'] != write_scope(directory) or manifest['nonmain_changes'] != nonmain_changes(
+    if manifest['writes'] != write_scope(directory, programmer) or manifest['nonmain_changes'] != nonmain_changes(
             original['nonmain.bin'], (directory / 'nonmain-proposed.bin').read_bytes()):
         raise ValueError('Review scope differs from actual programming operations')
     return manifest, expected_states(original, (directory / 'boot.bin').read_bytes(),
@@ -574,6 +619,9 @@ def program(directory, probe, approval, allow_nonmain, stage=None):
     if approval is None:
         raise ValueError('Require an explicit reviewed plan SHA256')
     manifest, states = load_plan(directory, approval)
+    if manifest.get('programmer', 'jlink') == 'uniflash':
+        from commission_uniflash import program as native_program
+        return native_program(directory, probe, allow_nonmain, stage, manifest, states)
     if probe != manifest['probe'] or not allow_nonmain:
         raise ValueError('Require matching probe and explicit --allow-nonmain for reviewed provisioning')
     run = directory / ('run-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
@@ -636,6 +684,8 @@ def main():
     capture.add_argument('--board', type=Path, required=True)
     capture.add_argument('--probe', required=True)
     capture.add_argument('--output', type=Path, required=True)
+    capture.add_argument('--programmer', choices=['jlink', 'uniflash'], default='jlink')
+    capture.add_argument('--helper', type=Path, help='directory containing reviewed SRAM-only blank_check.elf/.bin')
     prepare = sub.add_parser('plan', help='offline fresh-board plan; no hardware access')
     prepare.add_argument('--board', type=Path, required=True)
     prepare.add_argument('--snapshot', type=Path, required=True)
@@ -659,14 +709,24 @@ def main():
             parser.error('--probe must be a numeric J-Link serial')
         check_scripts(args.probe, args.output.resolve(), args.boot)
     elif args.command == 'inspect':
-        if not args.probe.isdecimal():
+        if args.programmer == 'uniflash':
+            if args.helper is None:
+                parser.error('UniFlash inspection requires --helper')
+            from commission_uniflash import inspect as native_inspect
+            native_inspect(args.probe, args.output.resolve(), args.helper.resolve(),
+                           validate_board(json.loads(args.board.read_text())))
+        elif not args.probe.isdecimal():
             parser.error('--probe must be a numeric J-Link serial')
-        inspect(args.probe, args.output.resolve(), validate_board(json.loads(args.board.read_text())))
+        else:
+            inspect(args.probe, args.output.resolve(), validate_board(json.loads(args.board.read_text())))
     elif args.command == 'plan':
         plan(args.snapshot.resolve(), args.output.resolve(), args.boot, args.app, args.schema,
              validate_board(json.loads(args.board.read_text())))
     else:
-        if not args.probe.isdecimal():
+        if not args.probe.isalnum():
+            parser.error('--probe must be a programmer serial')
+        manifest = json.loads((args.plan / 'plan.json').read_text())
+        if manifest.get('programmer', 'jlink') == 'jlink' and not args.probe.isdecimal():
             parser.error('--probe must be a numeric J-Link serial')
         program(args.plan.resolve(), args.probe, args.approve_plan, args.allow_nonmain, args.stage)
 

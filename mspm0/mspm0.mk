@@ -22,8 +22,14 @@ APP_OBJECTS := $(addprefix $(BUILD_DIR)/app/,$(notdir $(APP_SOURCES:.c=.o)))
 LDFLAGS := -mcpu=cortex-m0plus -mthumb -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections,--nmagic
 TEST_ENV := PYTHONDONTWRITEBYTECODE=1 MSPM0_BUILD_DIR=$(BUILD_DIR)
 
-.PHONY: all clean flash test-protocol
+.PHONY: all clean flash test-protocol commission-helper
 all: $(BUILD_DIR)/boot.bin $(BUILD_DIR)/app.bin
+
+# Host commissioning diagnostic only: never linked into CSC or application.
+commission-helper: $(BUILD_DIR)/blank_check.bin
+$(BUILD_DIR)/blank_check.elf: $(UPDATER_DIR)/tools/mspm0/blank_check.c $(UPDATER_DIR)/tools/mspm0/blank_check.lds $(DRIVERLIB)
+	mkdir -p $(BUILD_DIR)
+	$(CROSS_COMPILE)gcc $(ARMFLAGS) -D__MSPM0G3519__ -I$(SDK_DIR)/source -I$(SDK_DIR)/source/third_party/CMSIS/Core/Include -nostdlib -Wl,--gc-sections,--nmagic -T$(UPDATER_DIR)/tools/mspm0/blank_check.lds $< $(DRIVERLIB) -lgcc -o $@
 
 $(BUILD_DIR)/protocol_constants.h: $(UPDATER_DIR)/protocol.json $(MSPM0_DIR)/generate_protocol.py
 	mkdir -p $(BUILD_DIR)

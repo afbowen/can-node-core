@@ -3,6 +3,12 @@
 Prepared locally; not submitted to TI. No custom MCU flash driver or J-Link code
 is involved. The fresh custom PCB is not connected or modified.
 
+**Follow-up:** ordinary native erase/program/full verification now passes with the
+standard SDK GPIO example, and its RGB blink was confirmed. TI's unmodified
+`flashctl_blank_verify` example also passes the hardware blank/nonblank checks.
+NONMAIN stayed unchanged. The standalone operation's timeout is therefore a
+separate diagnostic issue, not a blocker for basic programming qualification.
+
 ## Environment and observed result
 
 - Ubuntu 22.04.5 x86_64; UniFlash 9.7.1.5912, emulation package 21.1.0.4116.
@@ -17,8 +23,8 @@ is involved. The fresh custom PCB is not connected or modified.
 Native connection, memory export, system reset and full data verification work.
 Verification accepts the saved vector data and rejects an intentional one-byte
 mismatch at `0x20`. `--list-ops` reports `BlankCheck | MassErase`; **MassErase
-was never requested**. No image was programmed, no flash erase requested and no
-NONMAIN write performed.
+was never requested**. The standalone reproduction supplied no image and requested
+no flash erase or NONMAIN write; the later SDK programming tests are separate.
 
 ## Minimal default-settings reproduction
 
@@ -55,6 +61,7 @@ security state. Logs and raw exports are retained privately outside version cont
    flash and 8-byte granularity? We need to distinguish an occupied 64-byte
    journal record from its genuinely erased tail without erasing that journal.
 
-Pending that guidance, no flash-write qualification or fresh-board commissioning
-is authorized by this reproduction. Do not substitute a mass erase/factory reset
-or a custom register-level helper for the required check.
+This reproduction is diagnostic only. It does not authorize fresh-board
+commissioning, a mass erase/factory reset or a custom register-level helper.
+Continue ordinary native programming qualification independently; use TI DriverLib's
+supported hardware primitive for the focused journal checks that need it.

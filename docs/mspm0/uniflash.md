@@ -1,237 +1,164 @@
 # XDS110 / UniFlash commissioning qualification
 
-UniFlash **9.7.1.5912** is installed on Ubuntu 22.04 at
-`/home/adam.bowen/ti/uniflash_9.7.1`. The official Linux installer SHA256 is
-`40bc8f3c06c437d1b313f1f06fe1c6d9eb5366fe61cbed6d54eb0124ccb35a7b`,
-verified against TI's download page. The user installed `libgconf-2-4` and TI's
-USB permission rules. No change to the validated MCU firmware, flash layout,
-protocol or existing CSC recovery was made. J-Link commissioning remains frozen.
+**Basic native erase/program/verify is qualified on the LP-MSPM0G3519.**
+The standalone UniFlash `BlankCheck` timeout does not block this workflow.
+The fresh Amiga PCB remains disconnected. Its commissioning, DATA/journal loading
+and NONMAIN activation have not yet been qualified with UniFlash.
 
-## LaunchPad results
+The validated updater sources, binaries, flash layout, CAN protocol and recovery
+guards are unchanged. J-Link commissioning development remains frozen.
 
-The LP-MSPM0G3519 is connected by USB, with no external Amiga target attached.
-XDS110 serial `MG000001` enumerates correctly. TI's first connection automatically
-updated **probe** firmware from 3.0.0.31 to **3.0.0.45**; this did not program the
-MSPM0 application. The installed emulation package is **21.1.0.4116**.
+## Tools and hardware
 
-| Native operation | Result |
+- Ubuntu 22.04.5, UniFlash **9.7.1.5912**, emulation package **21.1.0.4116**.
+- XDS110 `MG000001`, firmware **3.0.0.45**, onboard LaunchPad MCU over SWD.
+  TI automatically upgraded the probe from 3.0.0.31; this was not an MSPM0 image update.
+- MSPM0 SDK **2.11.00.07**, ARM GCC **10.3.1**, SysConfig **1.28.2**.
+- Install location: `/home/adam.bowen/ti/uniflash_9.7.1`.
+- Official Linux installer SHA256:
+  `40bc8f3c06c437d1b313f1f06fe1c6d9eb5366fe61cbed6d54eb0124ccb35a7b`.
+
+The user installed `libgconf-2-4` and TI's supplied XDS USB permission rules.
+The [CCXML](../../tools/mspm0/mspm0g3519-xds110.ccxml) is based on TI's shipped
+example, selecting G3519. It requires one XDS110; confirm the probe serial.
+It does not embed an erase policy. Always supply that policy explicitly.
+
+## Passed LaunchPad tests
+
+| Test | Evidence |
 | --- | --- |
-| Connect/halt onboard MCU | Passed; powered and halted Cortex-M0+ reported |
-| Read memory / export binaries | Passed, including MAIN, DATA, NONMAIN, factory and SECSTATUS |
-| Full verify against saved vectors | Passed with exit 0 |
-| Verify deliberately changed byte | Rejected at `0x20`, exit 1 |
-| System Reset | Passed, without requesting application run |
-| Existing host BCR/BSL/policy validation | Passed; factory SECSTATUS `1`, geometry `0x40801200` |
-| Native `BlankCheck` | **Blocked: `Flash Programmer: Timeout Blank Check failed!`** |
-| MSPM0 flash erase/program/NONMAIN provisioning | **Not attempted** |
+| Native connection/halt, export and System Reset | Successful exits; powered/halted MCU reported |
+| Full verification | Accepts saved vectors; rejects changed byte at `0x20` |
+| Standard `gpio_toggle_output` | Unmodified SDK source built with GCC/SysConfig; 984-byte MAIN image |
+| Native erase/program/full-verify | Passed using only MAIN sector `0x00000000–0x000003ff` |
+| Readback and scope | Image matches; old code at `0x2190` preserved; all 2048 NONMAIN bytes unchanged |
+| GPIO application boot | Native reset/run succeeded; user confirmed RGB LED toggling |
+| Standard `flashctl_blank_verify` | Native program/verify passed; unmodified TI example ran successfully |
+| DriverLib hardware blank check | Erased word accepted; programmed word rejected; `gErrorType=0`, final `gCmdStatus=1` (expected failed blank check after programming) |
+| SDK flash test data | `0xABCDEF00, 0x12345678` read back at `0x1000`; NONMAIN unchanged |
 
-`BlankCheck` timed out with default settings as well as a selected MAIN range,
-and after native reset / selection of TI's ECC-SRAM initialization option. The
-last default-settings attempt failed after about 22 seconds. No reliable blank
-result or supported range/granularity has been established. Its underlying cause
-is not determined. Do not replace genuine blank evidence with raw erased-byte
-reads, weaken journal checks, or implement a custom flash driver to bypass this.
+The second SDK example loaded MAIN `0x0–0x90f` and its RAM sections; native erase
+was limited to MAIN `0x0–0xbff`. Its own test erases sector `0x1000–0x13ff` and
+programs one 8-byte word there. The LaunchPad is left running this example's
+red LED1 success loop. These are disposable LaunchPad test regions, not the
+Amiga provisioning layout.
 
-The target vectors and BCR/BSL configuration/CRCs were rechecked after cleanup.
-Full raw exports are retained privately; erased bytes in them are not validated
-backup contents and must not be blindly restored as a complete flash image.
-The existing host provisioning logic accepted the factory BCR/BSL CRCs and the
-same proposed CSC/swap/checksum deltas, without writing NONMAIN.
+Both examples are copied into an ignored build directory before building;
+SDK sources are not modified. NONMAIN stayed byte-for-byte identical, SHA256
+`1f1be57b81746ca3ce1f5126a1c202432c7e7c060def0665a7c1e79d821ecbf2`.
+Private logs, ELF files and exports remain outside version control. Raw erased
+bytes are not genuine blank evidence and must not be blindly restored.
 
-**Stop point:** obtain a TI-supported native blank-check/reset/range procedure
-before programming qualification. The fresh Amiga PCB remains disconnected and
-untouched. The full commissioning workflow below remains proposed, not passed.
-A [minimal TI support reproduction](uniflash-blankcheck.md) records the blocker.
+## Reproduce the basic native workflow
 
-## Repeatable native read/verify workflow
+From this repository, build a copy of the standard GPIO example:
 
-The small [MSPM0G3519/XDS110 CCXML](../../tools/mspm0/mspm0g3519-xds110.ccxml)
-is based on TI's shipped example with the device selection changed to G3519.
-It requires one connected XDS110; confirm the intended probe serial first.
-No flash policy is embedded in the CCXML. Always supply the required policy.
-The commands call the same native executable as TI's launcher and preserve
-quoted setting values; they introduce no programmer abstraction.
+```sh
+SDK_DIR=/path/to/mspm0-sdk
+mkdir -p build/uniflash-sdk
+cp -a "$SDK_DIR/examples/nortos/LP_MSPM0G3519/driverlib/gpio_toggle_output/." build/uniflash-sdk/
+make -C build/uniflash-sdk/gcc MSPM0_SDK_INSTALL_DIR="$SDK_DIR" \
+  GCC_ARMCOMPILER=/usr \
+  SYSCONFIG_TOOL="$HOME/ti/sysconfig_1.28.2/sysconfig_cli.sh"
+arm-none-eabi-readelf -lW build/uniflash-sdk/gcc/gpio_toggle_output.out
+```
+
+With the pinned tools, its only file-backed flash segment is 984 bytes at zero,
+with no DATA/NONMAIN payload. The erase range below applies to that exact example;
+review it if a different build exceeds the first 1 KiB sector.
+
+These commands call TI's native executable, preserving quoted setting values:
 
 ```sh
 UNIFLASH_CCS_BASE="$HOME/ti/uniflash_9.7.1/deskdb/content/TICloudAgent/linux/ccs_base"
 UNIFLASH_DSLITE="$UNIFLASH_CCS_BASE/DebugServer/bin/DSLite"
 UNIFLASH_CONFIG="$PWD/tools/mspm0/mspm0g3519-xds110.ccxml"
 export PATH="$UNIFLASH_CCS_BASE/common/bin:$PATH"
-
 "$UNIFLASH_CCS_BASE/common/uscif/xds110/xdsdfu" -e
-"$UNIFLASH_DSLITE" flash --config="$UNIFLASH_CONFIG" \
-  --setting=FlashResetBeforeLoadSetting=0 \
-  --setting=FlashResetAfterLoadSetting=0 \
-  --setting='FlashEraseSelection=Do not erase Flash memory' \
-  --list-settings='.*' --list-ops --list-resets --timeout=25
 
 "$UNIFLASH_DSLITE" memory --config="$UNIFLASH_CONFIG" \
-  --range=0x0,0x20 --size=8 --output=vectors.bin --timeout=15
-# This G3519 export is 0x20 target words: verify the resulting 128-byte size.
-test "$(stat -c%s vectors.bin)" -eq 128
-
+  --range=0x41c00000,0x200 --size=8 --output=nonmain-before.bin --timeout=20
 "$UNIFLASH_DSLITE" flash --config="$UNIFLASH_CONFIG" \
-  --setting=FlashResetBeforeLoadSetting=0 \
-  --setting=FlashResetAfterLoadSetting=0 \
+  --setting=FlashResetBeforeLoadSetting=true \
+  --setting=FlashResetAfterLoadSetting=true --setting='FlashResetType=Hard reset' \
+  --setting='FlashEraseSelection=Erase MAIN memory sectors by range (specify below)' \
+  --setting=FlashEraseSectorsStartAddress=0x0 --setting=FlashEraseSectorsEndAddress=0x3ff \
+  --setting='VerifyAfterProgramLoad=Full verification' --setting=FlashVerification=false \
+  --flash --verify "$PWD/build/uniflash-sdk/gcc/gpio_toggle_output.out" --timeout=45
+"$UNIFLASH_DSLITE" memory --config="$UNIFLASH_CONFIG" \
+  --range=0x41c00000,0x200 --size=8 --output=nonmain-after.bin --timeout=20
+cmp nonmain-before.bin nonmain-after.bin
+"$UNIFLASH_DSLITE" flash --config="$UNIFLASH_CONFIG" \
+  --setting=FlashResetBeforeLoadSetting=0 --setting=FlashResetAfterLoadSetting=0 \
   --setting='FlashEraseSelection=Do not erase Flash memory' \
-  --setting='VerifyAfterProgramLoad=Full verification' \
-  --setting=FlashVerification=false \
-  --verify "$PWD/vectors.bin,0x0" --timeout=15
+  --reset=1 --run --timeout=20
 ```
 
-Memory export lengths are **target words**, not bytes, on this configuration:
-requesting `0x80` exported 512 bytes; `0x20` exported 128. Check every output size.
-These are read/verify commands, not commissioning commands. Never add `--flash`,
-`--run`, destructive device commands or different erase settings to them casually.
-The bare `--help` invocation printed usage but hung in this installation; the
-configured connection/read/verify/reset commands returned normal exit codes.
+`FlashVerification=false` selects the tested path without the optional CRC-based
+verification; native **Full verification** and explicit `--verify` remain enabled.
+Check command exit status; stop on any program/verify failure. This recipe is
+LaunchPad-only and does not provision CSC, a journal or NONMAIN.
 
-## Use TI's device support directly
+Native memory-export length is in target words on this configuration:
+`0x200` exports 2048 bytes, and `0x20` exports 128. Check output lengths. A
+run-only CLI invocation with no other action is rejected; the supported
+reset-and-run command above was tested. Bare `--help` hung in this installation,
+but configured read/reset/program/verify commands exited normally.
 
-Use desktop UniFlash for Linux with the **MSPM0G3519 on-chip device** and XDS110
-SWD connection. TI lists UniFlash 9.7.1 as current at this review; pin the installed
-version and device-support package after qualification. Use the installed
-`dslite.sh` or GUI entry point explicitly; it is not added to PATH.
+## Minimum additional CSC/journal qualification
 
-Start with UniFlash's GUI to inspect the G3519-specific settings and available
-operations, then export its **Standalone Command Line** package. Retain the
-resulting `.ccxml`, `.ufsettings`, exact image placements and TI-generated CLI
-commands. Use that package for repeatable commissioning. Do not translate
-J-Link callbacks, register writes or ROM mailbox code into a second implementation.
-TI's own device support should perform connection, reset, flash programming and
-verification. An extra programmer abstraction is unnecessary.
+Keep the existing guards and reusable `commission.py` validation logic. There is
+no need for another generic programmer layer or a custom flash driver.
 
-Use the LP-MSPM0G3519 to qualify TI connection/reset and programming capabilities
-before requesting another pogo-connector hold. Its onboard target has different
-clock/pin wiring; running the Amiga image there would not validate Amiga boot.
-Any LaunchPad test writes need their own bounded, reviewed scope.
+1. **Image placement and validation.** Reuse board/node, vector/header, size,
+   CRC/hash and exact-scope checks. Qualify native binary loading at the actual
+   nonzero addresses, including the existing images' literal all-FF word. Verify
+   both CSC copies and both application copies with TI's full verification before
+   activation. Factory CSC must stay disabled during these writes. Do not copy
+   the GPIO demo's automatic post-load reset settings into CSC provisioning
+   without confirming that no CSC/journal execution occurs prematurely.
+2. **Only the 64-byte journal record.** Reuse `initial_journal(app)[:64]`; never
+   supply FF padding or a whole journal-page image. Qualify native DATA programming
+   with no erase after the intended pages are known erased, preserving other DATA.
+   Check the first record's contents/seal, genuinely erased unused words, and
+   continuity when the real CSC appends its next record. TI's standard
+   `flashctl_blank_verify` example and our existing `hw_word_blank()` both use
+   `DL_FlashCTL_blankVerifyFromRAM`; that hardware primitive now passes on this LP.
+   The **actual native DATA load/padding behavior remains to test**. A raw FF read
+   or a successful payload CRC does not establish an unwritten journal tail.
+   UniFlash's documented DATA erase option is bank-wide; do not silently expand
+   the reviewed journal-page erase scope to the whole DATA bank.
+3. **NONMAIN activation last.** Reuse the original per-board NONMAIN and BCR schema,
+   existing BCR/BSL CRC validation and `patch_nonmain()`. The permitted value changes
+   remain CSC `0x41c00018`, bank-swap policy `0x41c0001a` (AABB→FFFF) and BCR CRC
+   `0x41c000b4`. All other policies, debug/recovery access and BSL remain preserved.
+   Program a NONMAIN-only artifact through one TI-native erase/program operation,
+   with no reset while it is empty, and verify before deliberate activation.
+   This NONMAIN step was **not performed** in LaunchPad qualification.
 
-For external programming, isolate the LaunchPad target from XDS110 using J101
-and route the debugger-side SWDIO, SWCLK, NRST and GND to the custom PCB. Confirm
-the actual board revision and cable mapping first. J101's 3V3/5V pins are supply
-rails, not assumed to be VTref inputs. Keep the custom PCB externally powered;
-do not parallel its rail with a LaunchPad supply. Confirm any target-voltage
-sensing requirement from the actual probe circuit. Disconnect J-Link from the
-target so only one probe drives SWD/reset. Keep the known-good PCB disconnected.
-This is a proposed connection arrangement, not a wiring instruction to act on now.
+After provisioning, reuse the existing CAN tests: normal/cold boot, 20 genuine
+changing-payload replies without errors, updates in both directions, interruption
+and rollback. These are application-boot acceptance tests, not replaced by flash
+verification. The Amiga image expects different board clock/pin wiring from the
+LaunchPad; successful flashing does not demonstrate Amiga application boot on it.
+Formal brownout testing remains deferred.
 
-## Reuse the existing artifacts and checks
+Use independent CSC CAN recovery first for application failures. Retain the
+previously validated J-Link CSC restoration procedure unchanged. TI-native
+CSC repair still needs qualification with the correct halted state, mapping and
+permissions; native System Reset on a factory LP is not that proof. No mass erase,
+factory reset or security-policy change was used in these tests.
 
-Keep the pinned `boot.bin`, `app.bin` and `app2.bin`; no rebuild is needed to change
-programmer. Reuse the board JSON, BCR schema, journal constructor and preserved
-NONMAIN patch logic. Obtain a fresh NONMAIN export from the actual board before
-constructing its patch; retain all existing per-board recovery artifacts.
-Existing partial/raw J-Link captures are diagnostic evidence, not a valid
-provisioning snapshot or plan.
+## Standalone BlankCheck limitation
 
-Reuse the Python checks for image vectors/header/node, sizes, hashes, geometry,
-CRC, journal generation, permitted NONMAIN changes and exact write scope. A future
-small extension to `commission.py` should consume TI exports and native blank
-check results, prepare/review artifacts and invoke TI's generated commands. It
-must not turn a successful raw FF read into blank evidence or invent word maps.
-Old J-Link-bound plan approvals are not authorization for a TI programming run;
-bind a new plan to the actual backups, artifacts and TI configuration instead.
-No new plugin/backend framework or embedded code is proposed.
+The exposed UniFlash `BlankCheck` operation still times out with vendor defaults
+and after reset/ECC-SRAM option tests. Its range and ECC-occupancy semantics remain
+unqualified. This is tracked in the [TI support reproduction](uniflash-blankcheck.md),
+but is not a prerequisite for ordinary native MAIN erase/program/verify.
+TI DriverLib's hardware blank check passes independently, so journal qualification
+should reuse TI's supported primitive rather than add a register-level workaround.
 
-| Phase | Artifact | Physical address | Exact bytes |
-| --- | --- | --- | ---: |
-| MAIN | `boot.bin` | `0x00000000` and `0x00040000` | 11120 each |
-| MAIN | `app.bin` | `0x00004000` and `0x00044000` | 10616 each |
-| DATA | Initial journal record | `0x41d03800` | 64 |
-| NONMAIN, last | Preserved patched NONMAIN | `0x41c00000` | 2048 |
-
-These are the same bounded file extents as the existing plan, not padded bank or
-journal images. Future artifacts use their validated lengths. The only NONMAIN
-configuration changes remain CSC at `0x41c00018`, bank-swap policy at
-`0x41c0001a` (both AABB to FFFF), and the BCR JAMCRC at `0x41c000b4`. Preserve
-BSL, debug access, reset/recovery permissions and unrelated configuration.
-
-## Proposed commissioning sequence
-
-1. **Prepare without the custom PCB attached.** Install/pin UniFlash and drivers;
-   save the exact G3519/XDS110 configuration. Inspect native operation/settings
-   lists and qualify the checks below on the LaunchPad. Generate the CLI package
-   and complete all artifact validation before requesting physical access.
-2. **Read-only PCB inspection.** Use TI's supported connect/reset/halt procedure.
-   Check device geometry, factory CSC-disabled policy, bank mapping and write
-   exclusions. Export NONMAIN/configuration and factory identity. Require native
-   hardware blank evidence for MAIN and journal; preserve other DATA. Leave the
-   CPU halted. Release the connector while preparing/reviewing the per-board plan.
-3. **Program/verify MAIN and DATA with CSC disabled.** In one held session where
-   feasible, load both CSC copies and both app copies at the addresses above.
-   Use TI's necessary-sector policy restricted to those files, never a whole-bank
-   erase. Program the 64-byte journal separately with **Do not erase flash memory**
-   after its blank check, preserving other DATA. Disable automatic run and any
-   unqualified reset after loading. Use native verification plus exact readback
-   of each programmed file, including application CRC/header/vector checks.
-4. **Gate CSC enablement on complete verification.** Compare both MAIN banks,
-   DATA/journal and original NONMAIN with the expected state. Verify the journal's
-   eight occupied words and all remaining 248 words genuinely blank. Native
-   blank checks and programmed-data comparisons must preserve the existing
-   safeguards, including areas outside the written files. Stop on any mismatch.
-5. **Provision NONMAIN separately, last.** Supply only the complete patched
-   NONMAIN artifact. TI documents **Erase MAIN and NONMAIN necessary sectors**
-   for a NONMAIN-only file: only its NONMAIN sectors are affected. Erase and
-   immediately program through one native load operation; do not issue a separate
-   erase, reset while NONMAIN is empty, or run between erase and programming.
-   Verify all NONMAIN bytes/BCR+BSL CRCs and preserved MAIN/DATA before reset.
-6. **Boot and release SWD.** After verification, deliberately perform TI's supported
-   hard reset/run. Release/disconnect the connector and do all acceptance testing
-   over CAN: 20 changing-payload replies without errors, updates in both bank
-   directions, trial confirmation/rollback and a fully discharged cold boot.
-   Disconnect powered CAN/debug paths during power-off to prevent backfeeding.
-   CRC/program verification alone does not prove application boot.
-
-Aim for one short read-only hold and one prepared programming hold; establish the
-actual duration during qualification. If checks cannot fit a safe held session,
-stop and agree on stable physical access rather than dropping checks.
-
-## Native capabilities still to qualify
-
-General UniFlash documentation establishes binary placement, native programming,
-verification, memory export, reset selection and CLI-package generation. It does
-**not** establish all of these G3519-specific requirements:
-
-- A hardware blank-check operation covering arbitrary ranges at the necessary
-  granularity, including the unused journal tail. Inspect the actual device's
-  `--list-ops`/settings and TI support; do not assume a generic CLI switch exists.
-- Native reset/connect keeps the CPU halted before CSC/application writes, both
-  on a factory device and after CSC is installed; no unrequested execution or
-  changes to journal/permissions. The J-Link ROM PC is evidence for that probe,
-  not a universal UniFlash PC requirement. Any different TI halt point must be
-  understood and qualified rather than accepted as an arbitrary ROM/RAM address.
-- DATA programming does not erase unrelated sectors or program FF journal padding.
-  Necessary-sector labels for MAIN/NONMAIN do not prove DATA behavior.
-- Literal FF bytes inside actual images receive correct flash/ECC treatment. The
-  pinned CSC contains an all-FF word at file offset `0x29e0`, and each app at
-  `0x27e8`; skipped erased words must not destabilize readback/application CRC.
-- Native NONMAIN programming preserves valid BCR/BSL, the exact approved scope
-  and recovery access, with no reset before its complete verification.
-
-The full UniFlash workflow is therefore **not yet hardware qualified**; the current native `BlankCheck` timeout is the first blocker. If native
-support cannot meet a required check, stop and seek a documented TI-supported
-operation. Do not recreate a register-level programmer to force it through.
-
-## Recovery
-
-Use the existing independent CSC CAN recovery first for an incomplete or failed
-application update. Retain the matched binaries, journal/metadata and per-board
-NONMAIN backup. For damaged CSC, qualify TI's supported hard reset/connect/halt
-and bounded upper-copy-first repair, preserving apps, journal and NONMAIN. This
-XDS110 restoration is proposed, not tested; the existing J-Link CSC repair remains
-the previously validated recovery procedure and is retained unchanged.
-
-TI exposes debug authentication, mass erase and factory reset where permitted by
-the device policy. Authentication is only relevant if the existing policy needs
-it. Mass erase/factory reset are destructive recovery options, never automatic
-commissioning steps; they still require separate approval. Do not modify NONMAIN
-to test recovery or claim a malformed NONMAIN is always recoverable.
-
-## References
-
-- [TI UniFlash download/version](https://www.ti.com/tool/UNIFLASH)
-- [TI MSPM0 UniFlash guide](https://software-dl.ti.com/msp430/esd/MSPM0-SDK/latest/docs/english/tools/doc_guide/doc_guide-srcs/uniflash_guide.html)
-- [UniFlash CLI package, settings/operations, memory export and reset guide](https://software-dl.ti.com/ccs/esd/uniflash/docs/v9_7/uniflash_quick_start_guide.html)
-- [LP-MSPM0G3519 guide, J101 isolation and power](https://www.ti.com/lit/pdf/slau947), sections 2.2/2.3 and schematic
-- [TI NONMAIN guide](https://www.ti.com/lit/pdf/slaaeo4), sections 3.1.4, 3.1.8 and 7.1
-- [TI programmer guide](https://www.ti.com/lit/pdf/slaaeo5), sections 4 and 5.3
+References: [MSPM0 UniFlash guide](https://software-dl.ti.com/msp430/esd/MSPM0-SDK/2_09_00_01/docs/english/tools/doc_guide/doc_guide-srcs/uniflash_guide.html),
+[UniFlash native CLI](https://software-dl.ti.com/ccs/esd/uniflash/docs/v9_7/uniflash_quick_start_guide.html),
+[TI NONMAIN guide](https://www.ti.com/lit/pdf/slaaeo4),
+[LP-MSPM0G3519 guide](https://www.ti.com/lit/pdf/slau947).

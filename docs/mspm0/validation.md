@@ -99,14 +99,20 @@ The failed/raw captures are diagnostic evidence, not usable backup references.
 BCR/BSL CRC, image/vector/node, journal, geometry, hash and exact-scope validation
 logic remains reusable without changing the embedded firmware.
 
-[XDS110/UniFlash LaunchPad qualification](uniflash.md) established native
-connection/halt, memory export, full verification (positive and negative controls)
-and system reset with UniFlash 9.7.1.5912 / XDS110 firmware 3.0.0.45. Native
-`BlankCheck` timed out, including with vendor defaults. No MSPM0 flash erase,
-programming or NONMAIN provisioning was attempted. Programming qualification is
-blocked pending a TI-supported blank-check procedure. Journal padding/ECC,
-CSC reset/permissions, NONMAIN-only scope and XDS110 restoration remain unqualified.
-The existing CSC repair procedure remains the previously validated J-Link path.
+[XDS110/UniFlash LaunchPad qualification](uniflash.md) now passed native
+MAIN-sector erase/program/full verification of the unmodified SDK GPIO example;
+the user confirmed RGB blinking. Image readback matched, an old code region outside
+the erase scope remained unchanged, and all NONMAIN bytes were preserved. The
+unmodified SDK `flashctl_blank_verify` example also passed its hardware erased/
+programmed-word checks using DriverLib, with its result variables and data verified.
+These tests used UniFlash 9.7.1.5912 / XDS110 firmware 3.0.0.45.
+
+The optional standalone UniFlash `BlankCheck` operation still times out, but does
+not block basic programming. Actual DATA/journal loading and padding behavior,
+nonzero image placements/literal-FF handling, CSC reset/permissions, NONMAIN-only
+scope and XDS110 restoration remain to qualify. No NONMAIN provisioning was
+performed; the Amiga PCB remained disconnected. The existing CSC repair procedure
+remains the previously validated J-Link path.
 
 After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
 replies, cold-start persistence, updates in both directions and rollback checks.

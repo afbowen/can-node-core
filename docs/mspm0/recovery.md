@@ -70,23 +70,49 @@ Reject unknown BCR formats/policies, altered snapshots, incompatible geometry,
 nonempty main or occupied journal words. Preserve these files with the board.
 Plans are invalid after modifying their artifacts or tool/guard sources.
 
-**Fresh-board checkpoint:** review the plan, the original backups, the correct
-physical board/probe, power and NRST. First exercise the existing read-only ROM
-reset procedure below against the blank device and compare flash with the saved
-snapshot. **The current programming path is blocked on factory devices.** A
-read-only J-Link V9.32 qualification completed the DSSM handshake, then halted at
-ROM PC `0x01000004` with SECSTATUS `1`, FWEPROTMAIN `0` and FWPROTMAINDATA `0`.
-The existing reset guard rejected this state before any flash operation.
+**Fresh-board checkpoint:** review the plan, original backups, physical board,
+probe, stable power and NRST. With the factory configuration still present,
+qualify reset/halt without permitting a flash download:
 
-TI's [SLAU846F, BOOTCFG5 and section 4.2](https://www.ti.com/lit/ug/slau846/slau846.pdf)
-explains that factory CSCEXISTS `AABB` means no CSC and INITDONE already set.
-Requiring CSC-enabled SECSTATUS `4` before the final NONMAIN provisioning step
-is therefore incorrect. The bootstrap PC assumption `0xfffffffe` also did not
-match the observed ROM reset halt. Factory commissioning needs a separately
-qualified reset/permission check through the final NONMAIN write; the installed
-CSC reset and repair guards must remain unchanged. Do not whitelist an arbitrary
-ROM/RAM PC, change NONMAIN early, or relax the existing guards to bypass this
-checkpoint. No commissioning writes have been hardware validated yet.
+```sh
+python3 third_party/can-fw-update/tools/commission.py qualify-factory \
+  --probe 822001368 --boot build/boot.bin --output commissioning/reset-check
+```
+
+Factory provisioning and CSC repair use separate strict guards. Factory
+CSCEXISTS and bank-swap policy must both remain `AABB` through the final write.
+Require SECSTATUS exactly `1`, FWEPROTMAIN/FWPROTMAINDATA zero and a halted CPU.
+On the inspected blank G3519, the ROM reset halt is PC `0x01000004`; after the
+lower CSC is programmed, require its exact reset entry (`0x170c` for the pinned
+binary). Stop on any different state, additional reset or unexpected execution.
+The factory guard never accepts a RAM PC. Installed-CSC repair continues to
+require SECSTATUS `4` and the original reset/flash guards unchanged.
+
+The programmer-independent commissioning sequence follows TI's
+[SLAAEO5 section 5.3](https://www.ti.com/lit/an/slaaeo5/slaaeo5.pdf),
+[SLAAEO4 sections 3.1.4, 3.1.8 and 7](https://www.ti.com/lit/ug/slaaeo4/slaaeo4.pdf)
+and [SLAU846F BOOTCFG5 and section 4.2](https://www.ti.com/lit/ug/slau846/slau846.pdf):
+
+1. Capture the device and hardware blank state; reject nonempty MAIN or journal.
+   Preserve the complete original NONMAIN, including valid BCR and BSL CRCs.
+2. Keep factory CSC/bank swap disabled. Program and verify each CSC and each
+   application copy separately, then the 64-byte initial journal record.
+3. Before enabling CSC, compare **both entire MAIN banks, all DATA, NONMAIN and
+   factory identity** with the exact expected state. This verifies both CSC/app
+   copies, journal contents and genuinely blank unused journal words. Any
+   mismatch forbids the final NONMAIN operation.
+4. Erase/program NONMAIN as one separate, bounded programmer operation, with
+   immediate data loading and no intervening reset. Verify the complete patched
+   configuration and preserved regions before any hard reset. Its policy takes
+   effect at the next BOOTRST, not when the bytes are written.
+5. Deliberately reset/run only after verification, then prove application boot
+   and CAN communication. Later updates do not write NONMAIN.
+
+TI also describes erasing multiple regions together and immediately restoring
+NONMAIN; this utility uses the separate-operation sequence to enable CSC last.
+It never erases NONMAIN in advance, retries automatically, restores defaults on
+failure, or issues factory reset/mass erase. Keep power and SWD stable during the
+NONMAIN operation. Fresh-board commissioning remains pending hardware validation.
 
 Only after that review and explicit provisioning authorization, programming is:
 
@@ -111,10 +137,11 @@ or normal boot follows. One bounded `loadfile ... noreset` per BOOTRST session:
 Each operation verifies the exact preimage and full expected postimage using
 hardware blank state and exact programmed data: both main banks, all data,
 NONMAIN and the factory identity block. Entry callbacks require halted PC,
-SECSTATUS exactly 4, unswapped physical mapping, expected permissions and one reset
-only. All installed-CSC operations retain the original flash guard. The first
-empty-board operation permits erased vectors only after full blank-main checks;
-it is not an exception for repairing an existing board.
+factory SECSTATUS exactly 1, unswapped physical mapping, zero exclusions and one
+reset only. Each session permits one download. The first operation requires the
+qualified blank-device ROM halt and full blank-main checks; subsequent operations
+require the installed lower CSC reset entry while CSC remains disabled in NONMAIN.
+This path never provisions or repairs an existing CSC-enabled board.
 
 After journal programming, its first eight words must be occupied and all other
 248 words genuinely blank; the second page remains untouched. Never program FF
@@ -168,7 +195,7 @@ For a deliberate normal boot, after successful programming/readback review:
 JLINK_SERIAL=822001368 ./third_party/can-fw-update/tools/mspm0/run_target.sh
 ```
 
-The wrapper retains the validated reset sequence and clears transient debug reset
+Once CSC is enabled, the wrapper retains the validated reset sequence and clears transient debug reset
 catches before go; logs go to the caller's `logs/` or `RUN_LOG_DIR`. It advances
 boot state and rolls back an unconfirmed trial. It never downloads flash.
 After a first commissioned boot, require confirmed PING/echo results, a healthy

@@ -39,7 +39,7 @@ class CommissionTests(unittest.TestCase):
         nmap[32:43] = bytes(11)
         self.original['nonmain.blank'] = bytes(nmap)
         self.board = json.loads((EXAMPLE / 'board/commission.json').read_text())
-        self.info = {'format': 2, 'board': self.board, 'probe': '822001368', 'secstatus': 4, 'blank_status': [3] * 256,
+        self.info = {'format': 2, 'board': self.board, 'probe': '822001368', 'secstatus': 1, 'blank_status': [3] * 256,
                      'files': {n: c.sha(v) for n, v in self.original.items()}}
         self.save_snapshot()
 
@@ -116,6 +116,29 @@ class CommissionTests(unittest.TestCase):
         self.make_plan()
         self.assertEqual(c.load_plan(self.output)[0]['node'], 1)
 
+    def test_factory_plan_rejects_csc_enabled_or_ambiguous_security_states(self):
+        for state in (0, 4, 5, 0x401, 0x1001):
+            with self.subTest(state=state):
+                self.info['secstatus'] = state
+                self.save_snapshot()
+                with self.assertRaisesRegex(ValueError, 'Factory provisioning requires'):
+                    self.make_plan()
+                self.assertFalse(self.output.exists())
+
+    def test_factory_qualification_is_read_only_and_requires_success_marker(self):
+        def runner(probe, directory, commands, script):
+            self.assertIn('exec DisableFlashDL', commands)
+            self.assertEqual(commands.count('r'), 1)
+            self.assertFalse(any(cmd.startswith(('loadfile', 'erase', 'w4 ', 'g')) for cmd in commands))
+            self.assertIn('int HandleBeforeFlashProg(void) { return -1; }', script)
+            return 'FACTORY RESET QUALIFIED\n'
+        with patch.object(c, 'run_jlink', side_effect=runner):
+            with contextlib.redirect_stdout(io.StringIO()):
+                c.qualify_factory('822001368', self.root / 'qualify', BUILD / 'boot.bin')
+        with patch.object(c, 'run_jlink', return_value=''):
+            with self.assertRaisesRegex(ValueError, 'did not complete'):
+                c.qualify_factory('822001368', self.root / 'incomplete', BUILD / 'boot.bin')
+
     def test_programmed_ff_main_is_not_a_fresh_board(self):
         self.original['main.blank'] = b'\0' + self.original['main.blank'][1:]
         self.save_snapshot()
@@ -147,7 +170,7 @@ class CommissionTests(unittest.TestCase):
         with patch.object(c, 'run_jlink', side_effect=probe_only):
             with contextlib.redirect_stdout(io.StringIO()):
                 c.check_scripts('822001368', self.root / 'syntax', BUILD / 'boot.bin')
-        self.assertEqual(calls, ['capture', 'bootstrap', 'installed'])
+        self.assertEqual(calls, ['capture', 'factory-readonly', 'factory-blank', 'factory-installed', 'csc-repair'])
 
     def test_probe_only_accepts_disconnected_target_but_rejects_target_commands(self):
         result = SimpleNamespace(stdout='S/N: 822001368\nVTref=0.000V\n', stderr='',
@@ -310,6 +333,11 @@ class CommissionTests(unittest.TestCase):
             self.assertEqual(verifies, 1)
             # Models the actual callbacks; the script itself is exercised in
             # test_jlink_flash.py with changing blank reads and real file I/O.
+            if directory.name == 'nonmain' and isinstance(fault, tuple):
+                region, offset = fault
+                corrupted = bytearray(hardware[region])
+                corrupted[offset] ^= 1
+                hardware[region] = bytes(corrupted)
             self.assertEqual(c.read_regions(directory / 'expected-before'), hardware)
             for command in commands:
                 parts = shlex.split(command)
@@ -340,7 +368,7 @@ class CommissionTests(unittest.TestCase):
                 elif parts[0] == 'savebin':
                     address = int(parts[2], 16)
                     if address == 0x400b2048:
-                        data = struct.pack('<I', 0x405 if fault == 'execution' else 4)
+                        data = struct.pack('<I', 0x405 if fault == 'execution' else 1)
                     elif address == 0xe000edf0:
                         data = struct.pack('<I', 0x30003)
                     else:
@@ -378,6 +406,16 @@ class CommissionTests(unittest.TestCase):
     def test_nonblank_padding_prevents_nonmain_provisioning(self):
         writes, _ = self.simulate_program('padding-ecc')
         self.assertEqual(writes[-1], c.JOURNAL)
+
+    def test_both_boot_and_app_copies_and_journal_are_required_before_nonmain(self):
+        for region, offset in [('main.bin', 0), ('main.bin', 0x40000),
+                               ('main.bin', 0x4000), ('main.bin', 0x44000),
+                               ('data.bin', 0x3800)]:
+            with self.subTest(region=region, offset=hex(offset)):
+                # Each run has its own plan and state sequence.
+                self.output = self.root / f'plan-{region}-{offset:x}'
+                writes, _ = self.simulate_program((region, offset))
+                self.assertEqual(writes, [0, 0x40000, 0x44000, 0x4000, c.JOURNAL])
         self.assertNotIn(0x41c00000, writes)
 
 

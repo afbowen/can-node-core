@@ -289,8 +289,8 @@ def inspect(probe, directory, board):
 def validate_fresh(contents, snapshot):
     if snapshot.get('format') != 2:
         raise ValueError('Require a complete hardware blank-aware snapshot')
-    if snapshot['secstatus'] not in (0, 1, 4, 5):
-        raise ValueError('Fresh board must have unswapped, unrestricted flash mapping')
+    if snapshot['secstatus'] != 1:
+        raise ValueError('Factory provisioning requires CSC disabled, INITDONE set and normal mapping')
     if contents['main.blank'] != b'\x01' * (0x80000 // 8):
         raise ValueError('Main flash is not empty; working boards are never commissioned')
     if contents['data.blank'][0x3800 // 8:] != b'\x01' * 256:
@@ -376,7 +376,7 @@ def plan(snapshot_dir, directory, boot_path, app_path, schema_path, board):
                         'One noreset load per verified BOOTRST; leave halted.',
                         'Only 64 journal bytes; NONMAIN preserved patch last.',
                         'No automatic retry, erase command or recovery of a torn write.',
-                        'Fresh-board blank-vector reset behavior remains to be tested.']}
+                        'Factory CSC remains disabled through verification; enable NONMAIN last.']}
     write_json(directory / 'plan.json', manifest)
     digest = sha((directory / 'plan.json').read_bytes())
     (directory / 'APPROVAL.txt').write_text(digest + '\n')
@@ -482,16 +482,91 @@ int HandleBeforeFlashProg(void) {{ {precheck} }}
 ''' + hooks
 
 
+def factory_guard(bootstrap, boot, before=None, after=None):
+    """Factory provisioning only; the installed-CSC reset/repair path is unchanged."""
+    # Reuse TI's proven DSSM/NRST handshake, with the factory boot policy.
+    reset = (SUPPORT / 'reset_halt.JLinkScript').read_text().split('int HandleBeforeFlashProg(void)')[0]
+    reset = reset.replace('    if ((JLINK_MEM_ReadU32(0xE000EDF0)', """    if (FactoryResetCount != 0) { return -1; }
+    FactoryResetCount = 1;
+    if (JLINK_MEM_ReadU32(0x41C00018) != 0xAABBAABB ||
+        JLINK_MEM_ReadU32(0x400B2048) != 1) { return -1; }
+    if ((JLINK_MEM_ReadU32(0xE000EDF0)""", 1)
+    reset = reset.replace('JLINK_MEM_ReadU32(0x400B2048) != 4',
+                          'JLINK_MEM_ReadU32(0x400B2048) != 1')
+    reset = reset.replace('Pre-CSC security state not established.',
+                          'Factory security state not established.')
+    # Blank MAIN uses the observed ROM reset halt. Once lower CSC is installed,
+    # TI boot loads its valid reset vector, but CSC remains disabled in NONMAIN.
+    entry = 0x01000004 if bootstrap else struct.unpack_from('<I', boot, 4)[0] & ~1
+    prefix = verification_script(before, after) if before is not None else ''
+    precheck = 'return -1;' if before is None else """
+    if (FactoryProgramCount != 0 || CheckFactoryState() < 0 || CheckBefore() < 0 ||
+        CheckFactoryState() < 0) { return -1; }
+    FactoryProgramCount = 1;
+    return 0;"""
+    postcheck = 'return -1;' if after is None else """
+    if (FactoryProgramCount != 1 || CheckFactoryPermissions() < 0) { return -1; }
+    return CheckAfter();"""
+    return prefix + 'int FactoryResetCount = 0;\nint FactoryProgramCount = 0;\n' + reset + f"""
+int CheckFactoryPermissions(void) {{
+    if (FactoryResetCount != 1 || JLINK_MEM_ReadU32(0x400B2048) != 1 ||
+        (JLINK_MEM_ReadU32(0xE000EDF0) & 0x20003) != 0x20003 ||
+        JLINK_MEM_ReadU32(0x400B2000) != 0 || JLINK_MEM_ReadU32(0x400B2014) != 0) {{
+        return -1;
+    }}
+    return 0;
+}}
+int CheckFactoryState(void) {{
+    U32 pc;
+    int count;
+    if (CheckFactoryPermissions() < 0 ||
+        JLINK_MEM_ReadU32(0x41C00018) != 0xAABBAABB) {{ return -1; }}
+    JLINK_MEM_WriteU32(0xE000EDF4, 15);
+    count = 0;
+    while ((JLINK_MEM_ReadU32(0xE000EDF0) & 0x10000) == 0 && count < 10) {{
+        JLINK_SYS_Sleep(1);
+        count += 1;
+    }}
+    pc = JLINK_MEM_ReadU32(0xE000EDF8);
+    JLINK_SYS_Report1("Factory PC: ", pc);
+    JLINK_SYS_Report1("Factory SECSTATUS: ", JLINK_MEM_ReadU32(0x400B2048));
+    if (count == 10 || pc != 0x{entry:08X}) {{ return -1; }}
+    return 0;
+}}
+int AfterResetTarget(void) {{
+    if (CheckFactoryState() < 0) {{ return -1; }}
+    JLINK_SYS_Report("FACTORY RESET QUALIFIED");
+    return 0;
+}}
+int HandleBeforeFlashProg(void) {{ {precheck} }}
+int HandleAfterFlashProg(void) {{ {postcheck} }}
+"""
+
+
+def qualify_factory(probe, directory, boot_path):
+    """Exercise the factory reset guard without any permitted flash download."""
+    boot = boot_path.read_bytes()
+    validate_boot(boot)
+    commands = attach_commands()
+    commands.insert(4, 'exec DisableFlashDL')
+    commands += ['r', 'regs', 'mem32 0x400b2048 1', 'mem32 0x400b2000 1',
+                 'mem32 0x400b2014 1']
+    log = run_jlink(probe, directory, commands, factory_guard(True, boot))
+    if log.count('FACTORY RESET QUALIFIED') != 1:
+        raise ValueError('Factory reset qualification did not complete')
+    print('Factory reset/halt qualified without flash programming:', directory)
+
+
 def write_references(directory, contents):
     directory.mkdir()
     for name, data in contents.items():
         (directory / name).write_bytes(data)
 
 
-def check_post_state(directory):
+def check_factory_post_state(directory):
     security = (directory / 'secstatus.bin').read_bytes()
     halt = (directory / 'dhcsr.bin').read_bytes()
-    if security != b'\x04\0\0\0' or len(halt) != 4 or int.from_bytes(halt, 'little') & 0x20003 != 0x20003:
+    if security != b'\x01\0\0\0' or len(halt) != 4 or int.from_bytes(halt, 'little') & 0x20003 != 0x20003:
         raise ValueError('Unexpected execution/security change after programming')
 
 
@@ -519,11 +594,11 @@ def program(directory, probe, approval, allow_nonmain, stage=None):
                      f'savebin {quoted(operation / "readback.bin")} 0x{address:08x} 0x{(directory / filename).stat().st_size:x}',
                      f'savebin {quoted(operation / "secstatus.bin")} 0x400b2048 4',
                      f'savebin {quoted(operation / "dhcsr.bin")} 0xe000edf0 4']
-        log = run_jlink(probe, operation, commands, programming_guard(
+        log = run_jlink(probe, operation, commands, factory_guard(
             index == 0, (directory / 'boot.bin').read_bytes(), before, after), verifies=1)
         if log.count('PRESERVATION BEFORE OK') != 1 or log.count('PRESERVATION AFTER OK') != 1:
             raise ValueError('Incomplete controller/readback verification')
-        check_post_state(operation)
+        check_factory_post_state(operation)
         if (operation / 'readback.bin').read_bytes() != (directory / filename).read_bytes():
             raise ValueError('Programmed image readback differs')
         print('Blank state and exact programmed data verified; target HALTED:', label)
@@ -536,8 +611,10 @@ def check_scripts(probe, directory, boot_path):
     validate_boot(boot)
     scripts = {
         'capture': capture_script(directory / 'capture-reference'),
-        'bootstrap': programming_guard(True, boot, directory / 'before', directory / 'after'),
-        'installed': programming_guard(False, boot, directory / 'before', directory / 'after'),
+        'factory-readonly': factory_guard(True, boot),
+        'factory-blank': factory_guard(True, boot, directory / 'before', directory / 'after'),
+        'factory-installed': factory_guard(False, boot, directory / 'before', directory / 'after'),
+        'csc-repair': programming_guard(False, boot, directory / 'before', directory / 'after'),
     }
     for name, script in scripts.items():
         run_jlink(probe, directory / name, ['ShowHWStatus'], script, probe_only=True)
@@ -551,6 +628,10 @@ def main():
     scripts.add_argument('--probe', required=True)
     scripts.add_argument('--boot', type=Path, required=True)
     scripts.add_argument('--output', type=Path, required=True)
+    qualify = sub.add_parser('qualify-factory', help='read-only factory reset/halt; no flash download')
+    qualify.add_argument('--probe', required=True)
+    qualify.add_argument('--boot', type=Path, required=True)
+    qualify.add_argument('--output', type=Path, required=True)
     capture = sub.add_parser('inspect', help='read-only flash snapshot and journal BLANKVERIFY; leaves halted')
     capture.add_argument('--board', type=Path, required=True)
     capture.add_argument('--probe', required=True)
@@ -569,7 +650,11 @@ def main():
     flash.add_argument('--allow-nonmain', action='store_true')
     flash.add_argument('--stage', choices=[s[0] for s in STAGES], help='one exact known stage; otherwise all')
     args = parser.parse_args()
-    if args.command == 'check-scripts':
+    if args.command == 'qualify-factory':
+        if not args.probe.isdecimal():
+            parser.error('--probe must be a numeric J-Link serial')
+        qualify_factory(args.probe, args.output.resolve(), args.boot)
+    elif args.command == 'check-scripts':
         if not args.probe.isdecimal():
             parser.error('--probe must be a numeric J-Link serial')
         check_scripts(args.probe, args.output.resolve(), args.boot)

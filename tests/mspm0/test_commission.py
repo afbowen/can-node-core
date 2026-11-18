@@ -137,6 +137,28 @@ class CommissionTests(unittest.TestCase):
             self.make_plan()
         self.assertFalse(self.output.exists())
 
+    def test_script_preflight_never_connects_to_mcu(self):
+        calls = []
+        def probe_only(probe, directory, commands, script, **kwargs):
+            self.assertEqual(commands, ['ShowHWStatus'])
+            self.assertTrue(kwargs['probe_only'])
+            self.assertIn('HandleBeforeFlashProg', script)
+            calls.append(directory.name)
+        with patch.object(c, 'run_jlink', side_effect=probe_only):
+            with contextlib.redirect_stdout(io.StringIO()):
+                c.check_scripts('822001368', self.root / 'syntax', BUILD / 'boot.bin')
+        self.assertEqual(calls, ['capture', 'bootstrap', 'installed'])
+
+    def test_probe_only_accepts_disconnected_target_but_rejects_target_commands(self):
+        result = SimpleNamespace(stdout='S/N: 822001368\nVTref=0.000V\n', stderr='',
+                                 check_returncode=lambda: None)
+        with patch.object(c.subprocess, 'run', return_value=result) as runner:
+            c.run_jlink('822001368', self.root / 'probe-only', ['ShowHWStatus'], '', probe_only=True)
+            self.assertEqual(runner.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'ShowHWStatus only'):
+                c.run_jlink('822001368', self.root / 'unsafe', ['connect'], '', probe_only=True)
+            self.assertEqual(runner.call_count, 1)
+
     def test_exact_scope_and_initial_record(self):
         approval = self.make_plan()
         manifest, states = c.load_plan(self.output, approval)

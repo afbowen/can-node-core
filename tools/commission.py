@@ -175,7 +175,9 @@ def check_log(log, verifies=0):
         raise ValueError('Missing J-Link verification results')
 
 
-def run_jlink(probe, directory, commands, script, verifies=0):
+def run_jlink(probe, directory, commands, script, verifies=0, probe_only=False):
+    if probe_only and commands != ['ShowHWStatus']:
+        raise ValueError('Probe-only validation permits ShowHWStatus only')
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     command_file = directory / 'commands.jlink'
     command_file.write_text('\n'.join(commands + ['exit', '']))
@@ -203,6 +205,10 @@ def run_jlink(probe, directory, commands, script, verifies=0):
     check_log(log, verifies)
     if not re.search(r'S/N\s*:\s*' + re.escape(probe) + r'\b', log):
         raise ValueError('Selected probe serial was not confirmed')
+    if probe_only:
+        if 'Connecting to target' in log:
+            raise ValueError('Unexpected target access during script validation')
+        return log
     voltages = [float(v) for v in re.findall(r'VTref\s*=\s*([0-9.]+)V', log)]
     if not voltages or any(not 3.0 <= v <= 3.6 for v in voltages):
         raise ValueError('Expected a powered 3.3 V target; inspect VTref')
@@ -215,21 +221,7 @@ def attach_commands():
             'exec SetEnableMemCache = 0', 'connect', 'h']
 
 
-def inspect(probe, directory, board):
-    validate_board(board)
-    directory.mkdir(parents=True, mode=0o700)
-    # JLINK_FILE_Write requires existing files. They remain invalid until all
-    # sizes, maps, state and the final marker have been checked.
-    for name in REGIONS:
-        if name != 'factory.bin':
-            (directory / name).write_bytes(b'')
-            (directory / map_name(name)).write_bytes(b'')
-    commands = attach_commands()
-    commands.insert(4, 'exec DisableFlashDL')
-    commands += [f'savebin {quoted(directory / "factory.bin")} 0x41c40000 128',
-                 f'savebin {quoted(directory / "factory-after.bin")} 0x41c40000 128',
-                 f'savebin {quoted(directory / "secstatus.bin")} 0x400b2048 4',
-                 f'savebin {quoted(directory / "dhcsr.bin")} 0xe000edf0 4']
+def capture_script(directory):
     script = (SUPPORT / 'debug_attach.JLinkScript').read_text()
     script += (SUPPORT / 'flash_verify.JLinkScript').read_text()
     script += f"""
@@ -252,6 +244,25 @@ int AfterHalt(void) {{
 }}
 int HandleBeforeFlashProg(void) {{ return -1; }}
 """
+    return script
+
+
+def inspect(probe, directory, board):
+    validate_board(board)
+    directory.mkdir(parents=True, mode=0o700)
+    # JLINK_FILE_Write requires existing files. They remain invalid until all
+    # sizes, maps, state and the final marker have been checked.
+    for name in REGIONS:
+        if name != 'factory.bin':
+            (directory / name).write_bytes(b'')
+            (directory / map_name(name)).write_bytes(b'')
+    commands = attach_commands()
+    commands.insert(4, 'exec DisableFlashDL')
+    commands += [f'savebin {quoted(directory / "factory.bin")} 0x41c40000 128',
+                 f'savebin {quoted(directory / "factory-after.bin")} 0x41c40000 128',
+                 f'savebin {quoted(directory / "secstatus.bin")} 0x400b2048 4',
+                 f'savebin {quoted(directory / "dhcsr.bin")} 0xe000edf0 4']
+    script = capture_script(directory)
     log = run_jlink(probe, directory, commands, script)
     if log.count('BLANK-AWARE CAPTURE COMPLETE') != 1:
         raise ValueError('Hardware blank scan did not complete')
@@ -519,9 +530,27 @@ def program(directory, probe, approval, allow_nonmain, stage=None):
     print('No application started. Review logs before a deliberate normal boot:', run)
 
 
+def check_scripts(probe, directory, boot_path):
+    """Compile every script variant using the USB probe, without MCU access."""
+    boot = boot_path.read_bytes()
+    validate_boot(boot)
+    scripts = {
+        'capture': capture_script(directory / 'capture-reference'),
+        'bootstrap': programming_guard(True, boot, directory / 'before', directory / 'after'),
+        'installed': programming_guard(False, boot, directory / 'before', directory / 'after'),
+    }
+    for name, script in scripts.items():
+        run_jlink(probe, directory / name, ['ShowHWStatus'], script, probe_only=True)
+        print('J-Link script compilation passed; MCU not accessed:', name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    scripts = sub.add_parser('check-scripts', help='compile scripts using USB probe only; no connector hold')
+    scripts.add_argument('--probe', required=True)
+    scripts.add_argument('--boot', type=Path, required=True)
+    scripts.add_argument('--output', type=Path, required=True)
     capture = sub.add_parser('inspect', help='read-only flash snapshot and journal BLANKVERIFY; leaves halted')
     capture.add_argument('--board', type=Path, required=True)
     capture.add_argument('--probe', required=True)
@@ -540,7 +569,11 @@ def main():
     flash.add_argument('--allow-nonmain', action='store_true')
     flash.add_argument('--stage', choices=[s[0] for s in STAGES], help='one exact known stage; otherwise all')
     args = parser.parse_args()
-    if args.command == 'inspect':
+    if args.command == 'check-scripts':
+        if not args.probe.isdecimal():
+            parser.error('--probe must be a numeric J-Link serial')
+        check_scripts(args.probe, args.output.resolve(), args.boot)
+    elif args.command == 'inspect':
         if not args.probe.isdecimal():
             parser.error('--probe must be a numeric J-Link serial')
         inspect(args.probe, args.output.resolve(), validate_board(json.loads(args.board.read_text())))

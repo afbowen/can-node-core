@@ -14,6 +14,20 @@ The JSON profile supplies `name`, `device`, `layout`, `node`, `boot_sha256`.
 Only `MSPM0G3519` / `g3519-dual-bank-v1` is implemented. The example profile pins
 the hardware-validated CSC. A different reviewed board build needs its own hash.
 
+Before requesting physical SWD access, compile the generated scripts with the
+actual J-Link interpreter. Connect the probe to USB only; leave the TC2070 off
+the PCB. A target voltage of zero is expected for this probe-only check:
+
+```sh
+python3 third_party/can-fw-update/tools/commission.py check-scripts \
+  --probe 822001368 --boot build/boot.bin --output commissioning/script-check
+```
+
+It issues only `ShowHWStatus` and `exit` with AutoConnect disabled. Native C model
+tests verify logic but do not substitute for this interpreter check: J-Link V9.32
+accepts a restricted language subset. Scripts avoid unsigned division, casts and
+unary logical negation that its compiler rejected.
+
 From a consuming firmware project's root, inspect without reset or programming:
 
 ```sh

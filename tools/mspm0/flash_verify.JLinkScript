@@ -1,11 +1,22 @@
 /* Host-side J-Link V9.32 script, never code loaded into the MCU.
  * TI FlashCTL: CLEARSTATUS=5; BLANKVERIFY=6, one 64-bit word only.
  * An erased word has no fixed read value. Never infer blankness from bytes.
+ * Use the J-Link language subset; validate with commission.py check-scripts.
  * Maps contain one byte per flash word: 1=hardware blank, 0=programmed.
  */
 U8 FlashData[1024];
 U8 FlashMap[128];
 int VerifyStarted = 0;
+
+U32 FlashFileWord(U32 Offset) {
+    U32 Value;
+    U32 Byte;
+    Value = FlashData[Offset];
+    Byte = FlashData[Offset + 1]; Value = Value | (Byte << 8);
+    Byte = FlashData[Offset + 2]; Value = Value | (Byte << 16);
+    Byte = FlashData[Offset + 3]; Value = Value | (Byte << 24);
+    return Value;
+}
 
 int FlashBlankWord(U32 Address) {
     U32 Status;
@@ -59,7 +70,7 @@ int FlashRegion(U32 Address, U32 ReadAddress, U32 Size,
         }
         if (Compare) {
             if (JLINK_FILE_Read(DataFile, &FlashData[0], Offset, 1024, 0) != 1024 ||
-                JLINK_FILE_Read(MapFile, &FlashMap[0], Offset / 8, 128, 0) != 128) {
+                JLINK_FILE_Read(MapFile, &FlashMap[0], Offset >> 3, 128, 0) != 128) {
                 JLINK_SYS_Report("Refusing incomplete verification reference.");
                 return -1;
             }
@@ -82,7 +93,7 @@ int FlashRegion(U32 Address, U32 ReadAddress, U32 Size,
                         Part += 1;
                     }
                 }
-                if (!Compare) {
+                if (Compare == 0) {
                     Part = 0;
                     while (Part < 8) { FlashData[Index + Part] = 255; Part += 1; }
                 }
@@ -90,10 +101,8 @@ int FlashRegion(U32 Address, U32 ReadAddress, U32 Size,
                 Lo = JLINK_MEM_ReadU32(ReadAddress + Offset + Index);
                 Hi = JLINK_MEM_ReadU32(ReadAddress + Offset + Index + 4);
                 if (Compare) {
-                    ExpectedLo = FlashData[Index] | (((U32)FlashData[Index + 1]) << 8) |
-                        (((U32)FlashData[Index + 2]) << 16) | (((U32)FlashData[Index + 3]) << 24);
-                    ExpectedHi = FlashData[Index + 4] | (((U32)FlashData[Index + 5]) << 8) |
-                        (((U32)FlashData[Index + 6]) << 16) | (((U32)FlashData[Index + 7]) << 24);
+                    ExpectedLo = FlashFileWord(Index);
+                    ExpectedHi = FlashFileWord(Index + 4);
                     if (Lo != ExpectedLo || Hi != ExpectedHi) {
                         JLINK_SYS_Report1("Flash data mismatch at: ", Address + Offset + Index);
                         JLINK_MEM_WriteU32(0x400CE104, 0);
@@ -114,12 +123,12 @@ int FlashRegion(U32 Address, U32 ReadAddress, U32 Size,
                     }
                 }
             }
-            if (!Compare) { FlashMap[Word] = Blank; }
+            if (Compare == 0) { FlashMap[Word] = Blank; }
             Word += 1;
         }
-        if (!Compare) {
+        if (Compare == 0) {
             if (JLINK_FILE_Write(DataFile, &FlashData[0], Offset, 1024) != 1024 ||
-                JLINK_FILE_Write(MapFile, &FlashMap[0], Offset / 8, 128) != 128) {
+                JLINK_FILE_Write(MapFile, &FlashMap[0], Offset >> 3, 128) != 128) {
                 JLINK_SYS_Report("Unable to save flash/blank-map capture.");
                 JLINK_MEM_WriteU32(0x400CE104, 0);
                 return -1;
@@ -135,11 +144,11 @@ int FixedReference(U32 Address, U32 Size, const U8* DataFile) {
     U32 Offset;
     U32 Expected;
     if (Size > 1024 || (Size & 3)) { return -1; }
-    if (((U32)JLINK_FILE_Read(DataFile, &FlashData[0], 0, Size, 0)) != Size) { return -1; }
+    Expected = JLINK_FILE_Read(DataFile, &FlashData[0], 0, Size, 0);
+    if (Expected != Size) { return -1; }
     Offset = 0;
     while (Offset < Size) {
-        Expected = FlashData[Offset] | (((U32)FlashData[Offset + 1]) << 8) |
-            (((U32)FlashData[Offset + 2]) << 16) | (((U32)FlashData[Offset + 3]) << 24);
+        Expected = FlashFileWord(Offset);
         if (JLINK_MEM_ReadU32(Address + Offset) != Expected) {
             JLINK_SYS_Report1("Fixed-region mismatch at: ", Address + Offset);
             return -1;

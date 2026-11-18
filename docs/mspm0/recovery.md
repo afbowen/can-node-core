@@ -79,6 +79,14 @@ python3 third_party/can-fw-update/tools/commission.py qualify-factory \
   --probe 822001368 --boot build/boot.bin --output commissioning/reset-check
 ```
 
+This factory reset/halt check passed on the fresh PCB with J-Link V9.32.
+**Commissioning remains blocked at snapshot capture:** the capture session did
+not invoke `AfterHalt`, so no hardware blank scan ran and no valid snapshot or
+plan was produced. It also interpreted the factory `savebin` length `128` as
+hexadecimal (296 bytes); that command needs an explicit `0x80`. No flash was
+erased or programmed. Further J-Link-specific work stopped at the user's
+checkpoint; qualify a supported capture/programmer path before provisioning.
+
 Factory provisioning and CSC repair use separate strict guards. Factory
 CSCEXISTS and bank-swap policy must both remain `AABB` through the final write.
 Require SECSTATUS exactly `1`, FWEPROTMAIN/FWPROTMAINDATA zero and a halted CPU.

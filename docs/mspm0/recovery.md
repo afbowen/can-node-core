@@ -1,15 +1,15 @@
 # MSPM0 commissioning and recovery
 
-This port preserves the validated dual-bank CSC architecture. Fresh-board
-commissioning with the packaged utility is **not yet hardware validated**.
-J-Link commissioning development is stopped; the commands below describe the
-frozen, incomplete host path and must not be used to commission a board. The
-factory reset guard passed, but capture never ran and no valid plan exists.
-See [current validation status](validation.md) and the
-[proposed TI-native XDS110/UniFlash workflow](uniflash.md). The previously validated
-installed-CSC recovery procedure is retained. Do not test on the working controller.
+This port preserves the validated dual-bank CSC architecture. Use the
+[external XDS110/UniFlash procedure](uniflash-commissioning.md) for fresh-board
+commissioning and check the [qualification limits](validation.md).
+J-Link commissioning development is stopped; the factory commands below describe
+the frozen, incomplete J-Link path and must not be used to commission a board.
+Its factory reset guard passed, but capture never ran and no valid J-Link factory
+plan exists. The previously validated installed-CSC J-Link recovery procedure is
+retained. Do not test on the known-good reference controller.
 
-## Fresh-board commissioning
+## Fresh-board commissioning (frozen J-Link path)
 
 Keep stable 12 V board power, SWD, GND, VTref and MCU NRST connected. VTref is
 sense, not a target power supply. Use the actual probe serial. Save commissioning
@@ -127,7 +127,8 @@ TI also describes erasing multiple regions together and immediately restoring
 NONMAIN; this utility uses the separate-operation sequence to enable CSC last.
 It never erases NONMAIN in advance, retries automatically, restores defaults on
 failure, or issues factory reset/mass erase. Keep power and SWD stable during the
-NONMAIN operation. Fresh-board commissioning remains pending hardware validation.
+NONMAIN operation. This frozen J-Link factory path remains unvalidated; use
+the separate TI-native procedure for fresh boards.
 
 Only after that review and explicit provisioning authorization, programming is:
 

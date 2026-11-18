@@ -5,14 +5,15 @@ Amiga Lighting Controller, with Classic CAN at 500 kbit/s. Its lighting enables
 remain disabled. ESP32 remains in `src/`; MSPM0 runtime code is in `mspm0/`.
 Both use the unchanged root `protocol.json` and `host/flash.py`.
 
-[Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash proposal](uniflash.md)
+[Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash qualification](uniflash.md)
 
-[External XDS110 commissioning](uniflash-commissioning.md) is prepared for fresh
-Amiga qualification; hardware activation/CAN acceptance remain pending.
+[External XDS110 commissioning](uniflash-commissioning.md) passed fresh-Amiga
+provisioning, cold boot, CAN updates in both directions, interruption, rollback
+and persistent upper-bank selection across a second fully discharged cold cycle.
 
 J-Link fresh-board commissioning is stopped with an unvalidated capture path.
-Use the linked validation status and TI-native workflow proposal before planning
-further provisioning. The embedded runtime remains the validated implementation.
+Use the TI-native procedure for fresh boards. The embedded runtime remains the
+validated implementation; installed-CSC J-Link recovery remains separate.
 
 ## Build the reference example
 

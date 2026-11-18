@@ -65,6 +65,6 @@ and minimal application are in [`examples/Mspm0CanEcho/`](examples/Mspm0CanEcho/
 It reuses the existing protocol and Python host. ESP32 remains in `src/`.
 
 See the [MSPM0 build and submodule integration guide](docs/mspm0/README.md),
-[commissioning and J-Link recovery](docs/mspm0/recovery.md), and
-[validation/remaining limits](docs/mspm0/validation.md). Fresh-board commissioning
-with the packaged utility remains a hardware validation checkpoint.
+[fresh-board XDS110 commissioning](docs/mspm0/uniflash-commissioning.md),
+[J-Link recovery](docs/mspm0/recovery.md), and
+[validation/remaining limits](docs/mspm0/validation.md).

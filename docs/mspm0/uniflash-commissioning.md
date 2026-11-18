@@ -1,6 +1,6 @@
 # Amiga commissioning with external XDS110
 
-**Prepared for qualification; not yet a hardware-qualified fresh-board recipe.**
+**Qualified on one factory-fresh Amiga PCB using external XDS110 on 2026-11-18.**
 Use UniFlash 9.7.1.5912 and the unchanged Amiga CSC/echo binaries. No LaunchPad
 application port is involved. [Qualification evidence and limits](uniflash.md).
 TI DSS requires Java on PATH; the wrapper selects UniFlash's bundled C++ libraries.
@@ -105,8 +105,38 @@ python3 tools/commission.py program --plan "$PWD/build/amiga-new/plan" \
 ```
 
 Stages remain `lower-csc`, `upper-csc`, `app-b`, `app-a`, `journal`, `nonmain`.
-During qualification, time the read-only session and choose short groups of
-stages; explicitly tell the operator when to hold/release. Each operation verifies
+The measured read-only hold was 6.4 seconds; programming takes about 10 seconds
+per stage. For a legless connector, prepare these Bash commands while released:
+
+```bash
+program=(python3 tools/commission.py program --plan "$PWD/build/amiga-new/plan"
+  --probe MG000001 --approve-plan REVIEWED_PLAN_SHA256 --allow-nonmain)
+```
+
+Request **HOLD**, then run the first group. An error stops the group immediately:
+
+```bash
+(
+  for stage in lower-csc upper-csc app-b; do
+    "${program[@]}" --stage "$stage" || exit 1
+  done
+)
+```
+
+Explicitly **RELEASE**, check all three success messages and saved logs, and stop
+on any error. Then request a new **HOLD** for the final group:
+
+```bash
+(
+  for stage in app-a journal nonmain; do
+    "${program[@]}" --stage "$stage" || exit 1
+  done
+)
+```
+
+Explicitly **RELEASE** immediately on completion or error. These are two roughly
+30-second programming holds, after the separate read-only inspection and offline
+plan review. Do not rerun a failed group from the beginning. Each operation verifies
 the complete expected before/after MAIN, DATA, NONMAIN, identity and hardware
 blank maps. PC/security/mapping changes stop further operations immediately.
 There is no automatic erase/retry/reset recovery.
@@ -153,6 +183,18 @@ Use the [existing CAN commands](README.md#can-operation-after-commissioning) to
 require 20 changing-payload MCU echoes without errors, stable confirmed boot,
 confirmed app2/app1 updates in both bank directions, interrupted transfer and real
 confirmation-timeout rollback. CRC/readback alone do not establish boot success.
+Qualification finished with confirmed B/build 2, boot 7, after a second fully
+discharged cold cycle. All seven stable observation runs passed 20 changing
+payload echoes each; no raw CAN errors, counter increases or bus-off were observed.
+For subsequent development, run the unchanged host from the updater checkout
+with the consuming project's application binary:
+
+```sh
+python3 host/flash.py /path/to/application.bin --channel can0 --node 1
+```
+
+The commissioning utility is not an application update or installed-CSC repair
+path.
 Use CAN only after SWD release; retain the pinned J-Link CSC restoration artifacts
 and [recovery procedure](recovery.md). XDS110 installed-CSC restoration remains
 unqualified. Formal brownout testing remains deferred.

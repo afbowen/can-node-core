@@ -68,112 +68,71 @@ The source project's detailed logs/backups remain archived there; they are not
 part of this reusable package. Per-board commissioning must retain fresh matched
 images, metadata, identity/mapping and checksums locally.
 
-## Outstanding qualification
+## Fresh Amiga commissioning qualification
 
-J-Link commissioning development is **stopped** at the user's checkpoint.
-Host correction commit `6ef5ce2` and the capture stop report `9b161cb` preserve
-the current implementation. The latest offline checks passed **89 MSPM0 tests
-and 19 ESP32/client tests**. All five script variants compiled in J-Link V9.32.
-The pinned runtime sources, binaries and original CSC repair guards still match.
+On 2026-11-18, `commission.py` provisioned a factory-fresh Amiga G3519 using
+UniFlash 9.7.1.5912 and external XDS110 `MG000001` (firmware 3.0.0.45).
+The reference board remained disconnected. All steps below passed; SWD was
+disconnected before the first cold boot and remained disconnected for CAN tests.
 
-Fresh-board hardware qualification established a working SWD connection at
-VTref 3.303 V and a successful TI DSSM Wait-for-Debug/NRST handshake. The strict
-factory guard passed with PC `0x01000004`, SECSTATUS `1`, FWEPROTMAIN `0` and
-FWPROTMAINDATA `0`. TI's factory CSC-disabled policy already sets INITDONE; it
-must not be confused with the CSC-enabled repair state, SECSTATUS `4`.
+| Check | Observed result |
+| --- | --- |
+| Fresh-device inspection | MAIN/journal passed hardware BLANKVERIFY; normal mapping, SECSTATUS 1, zero MAIN/DATA firewalls, inactive watchdog, correct geometry |
+| MAIN placement | Both 11120-byte CSC copies and both 10616-byte application copies matched the pinned binaries; complete before/after preservation passed |
+| Journal | Exactly 64 bytes programmed without erase; first eight words occupied and the other 248 words hardware-blank; DATA outside the record preserved |
+| NONMAIN | Only first 1 KiB configuration sector programmed, last; CSC/swap AABB to FFFF and BCR CRC 1afa7fd0 to 2bd7e75f; BCR/BSL CRCs valid, other policies preserved |
+| OTP | Second 1 KiB sector read and compared only; never erased, programmed or blank-commanded |
+| First cold boot | Operator confirmed full rail discharge/recovery with SWD disconnected; stable confirmed boot 1 and 20 actual echoes |
+| Updates in both directions | A/build 1 boot 1 to B/build 2 boot 2, then A/build 1 boot 3; real pending boots, 10-second observation and explicit confirmation |
+| Interrupted transfer | One 224-byte block committed, next block interrupted after 35 bytes without END/ABORT; confirmed boot 3 remained stable with 20 echoes |
+| Real timeout rollback | Unconfirmed trial boot 4 returned to confirmed boot 5; END ACK to final report 122.09 seconds with the unchanged 120-second confirmation deadline |
+| Final confirmed update | B/build 2 boot 6 confirmed and observed with 20 echoes |
+| Persistent selection | Second operator-confirmed fully discharged cold cycle retained confirmed B/build 2, boot 7, with another 20 echoes |
 
-The following capture session did not invoke its `AfterHalt` callback. No full
-hardware blank scan ran, the MAIN/DATA/NONMAIN capture files/maps stayed empty,
-and no valid snapshot or provisioning plan was produced. J-Link also interpreted
-factory-read length `128` as hexadecimal (`0x128`, 296 bytes), rather than the
-intended 128 bytes. These limitations remain unfixed in the frozen J-Link path.
-No flash was erased or programmed on the fresh PCB. The known-good reference
-board was excluded from commissioning.
+Every stable observation required 12 seconds of confirmed PINGs and 20 changing
+payload `0x500` requests with matching MCU `0x501` replies: **140 echoes total**
+over seven runs. All CAN tests had zero raw error frames, counter increases or
+bus-off. All post-provisioning operations used CAN only, with the TC2070
+disconnected. Bank labels follow the
+initial journal and unchanged boot policy; application startup checks that the
+handoff slot matches the hardware bank. Bank/build IDs are not extra CAN telemetry.
 
-Erased flash has no fixed read value; raw FF reads are not blank evidence.
-The host blank-map verifier passed native C model tests, including changing
-erased reads, occupied FF words and data/timeout/error cases. Interpreter
-compilation and model tests did not prove live callback dispatch, actual complete
-scan performance or native programmer behavior. Those checks remain outstanding.
-The failed/raw captures are diagnostic evidence, not usable backup references.
-BCR/BSL CRC, image/vector/node, journal, geometry, hash and exact-scope validation
-logic remains reusable without changing the embedded firmware.
+The first CSC write stopped on a host assumption: its all-FF word at `0x29e0`
+passed BLANKVERIFY despite successful immediate raw payload readback. SLAU846F
+6.3.6 explicitly permits this after all-ones programming. Host correction
+`0e03b18` forces raw readback for known programmed FF words and accepts either
+blank result only there. Unused-region, PC, security, mapping and write-scope
+guards remain strict. The already-correct lower CSC was preserved during resume.
+No runtime firmware, protocol, ESP32 source or binary was changed.
 
-[XDS110/UniFlash LaunchPad qualification](uniflash.md) now passed native
-MAIN-sector erase/program/full verification of the unmodified SDK GPIO example;
-the user confirmed RGB blinking. Image readback matched, an old code region outside
-the erase scope remained unchanged, and all NONMAIN bytes were preserved. The
-unmodified SDK `flashctl_blank_verify` example also passed its hardware erased/
-programmed-word checks using DriverLib, with its result variables and data verified.
-These tests used UniFlash 9.7.1.5912 / XDS110 firmware 3.0.0.45.
+Current offline checks pass **102 MSPM0 tests and 19 ESP32/client tests**, with
+pinned runtime source/binary equivalence intact. An offline replay of the actual
+native JavaScript capture/comparison functions also accepted both FF blank
+results while rejecting corrupt raw FF readback and out-of-scope occupancy.
+The standalone UniFlash BlankCheck timeout is not used: the diagnostic uses TI
+DriverLib's hardware primitive. See [TI-native qualification](uniflash.md).
 
-The optional standalone UniFlash `BlankCheck` operation still times out, but does
-not block basic programming. Actual DATA/journal loading and padding behavior,
-nonzero image placements/literal-FF handling, CSC reset/permissions, NONMAIN-only
-scope and XDS110 restoration remain to qualify. No NONMAIN provisioning was
-performed; the Amiga PCB remained disconnected. The existing CSC repair procedure
-remains the previously validated J-Link path.
+J-Link factory commissioning remains frozen and unqualified. The previously
+validated J-Link duplicated-CSC restoration is retained; XDS110 installed-CSC
+restoration remains unqualified. No mass erase, factory reset, security tightening
+or NONMAIN recovery test was performed. Keep the original per-device snapshot,
+plan, firmware and complete native/CAN logs private and outside version control.
+Never commission a working board or reuse a different device's NONMAIN dump.
 
-The subsequent LaunchPad check programmed only upper CSC at `0x40000`, with
-native full verification, exact readback and a genuinely programmed literal-FF
-word. A PC guard stopped further programming when TI's program loader returned
-to SDK code despite disabled flash-reset settings. NONMAIN remained unchanged;
-all 256 journal words remained genuinely blank. No application placement,
-64-byte journal programming or NONMAIN activation is claimed from this test.
+This is development-stage evidence on one fresh Amiga PCB. Another board needs
+its own GPIO, clock, transceiver and recovery qualification; another MSPM0 part
+is not automatically supported. CRC/readback alone is not proof of a working
+application. The original reference board's wider reset/watchdog coverage remains
+separate from this fresh-board qualification.
 
-The corrected native path uses TI DSS `loadBinaryProgram` for flash, disabling
-both flash-reset settings and both auto-run-on-restart/reset settings. It uses
-`loadRaw(..., 32, false)` only for the RAM diagnostic and preserves the debugger's
-read-only flash map. Its complete guarded app1 → app2 → app1 test at `0x44000`
-passed, with erase-required transitions, exact bytes and all before/after blank
-maps matching. Lower SDK/CSC, DATA/journal and both NONMAIN sectors were preserved.
-A complete stage took 9.9 seconds. Before every write the verified diagnostic
-completion PC is required; only after the native call is TI's halted lower-SRAM
-algorithm accepted. A verified private SRAM loop keeps application code out of
-execution across debug disconnect. Security/mapping/firewall and watchdog checks
-passed; installed-CSC repair guards and runtime firmware remain unchanged.
-
-The externally connected fresh Amiga still needs complete hardware qualification,
-including journal, NONMAIN activation and CAN acceptance. Offline tests pass
-**102 MSPM0 tests and 19 ESP32/client tests**, with pinned runtime source/binary
-equivalence intact.
-
-The complete read-only scan then exposed an incorrect NONMAIN assumption:
-BLANKVERIFY errors began at `0x41c00400`. TI SLAAEO4 §2.3 and SLAU846F §4.4.6
-identify the second 1 KiB as the nonerasable hardware monotonic-counter OTP
-sector, read-only after INITDONE. The commissioning payload now covers only
-`0x41c00000–0x41c003ff`; the second sector is read/compared and never included
-in a write or blank command. The full 2 KiB backup is retained. No NONMAIN
-programming was attempted during these checks; runtime firmware is unchanged.
-
-Fresh-Amiga inspection passed after external XDS110 isolation. The first lower
-CSC write passed exact payload readback and preservation of all complete-state
-bytes, but the host stopped on one BLANKVERIFY result at all-FF word `0x29e0`.
-SLAU846F §6.3.6 documents that all-ones programming can still pass BLANKVERIFY.
-The native host correction requires raw readback at such explicitly programmed
-words and accepts either blank result there; unused regions retain strict guards.
-Offline regression cases reproduce that result, reject corrupt FF readback and
-unexpected occupancy in CSC/journal padding, and cover resuming at upper CSC
-without rewriting the correct lower copy. No further hardware write was attempted;
-all application slots, DATA/journal and NONMAIN/OTP remain as initially captured.
-
-After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
-replies, cold-start persistence, updates in both directions and rollback checks.
-A successful build, model test or CRC alone is not hardware validation. Another
-board needs its own GPIO/clock/transceiver and recovery qualification; another
-MSPM0 part is not automatically supported.
-
-References: [TI factory boot/security behavior](https://www.ti.com/lit/ug/slau846/slau846.pdf),
-[SEGGER erased value/blank checks](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check),
-[TI G3519 memory map, including 2 KiB NONMAIN](https://www.ti.com/lit/ds/symlink/mspm0g3519.pdf).
-Private per-board logs/backups remain outside version control; never commit
-NONMAIN dumps or other potentially sensitive provisioning data.
+## Remaining validation and limits
 
 Formal brownout and timed power-loss testing remains **deferred by user decision**.
 Read-only review on the original target found BOR0 selected and active. The
 G3519 datasheet's BOR0 falling range (1.55–1.61 V) is below the flash program/erase
 minimum (1.62 V; specified range 1.62–3.6 V), so guaranteed falling-voltage margin
-has not been established. No BOR/NONMAIN or firmware setting was changed.
+has not been established. The BOR configuration was not changed by that review
+or commissioning.
 Higher BOR levels are not a simple replacement reset trip: their interrupt/
 automatic-threshold behavior needs separate review. See the device datasheet
 [SLASFA2](https://www.ti.com/lit/ds/symlink/mspm0g3519.pdf).

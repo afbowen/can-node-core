@@ -70,41 +70,53 @@ images, metadata, identity/mapping and checksums locally.
 
 ## Outstanding qualification
 
-Fresh-board inspection identified a host verification defect: erased MAIN flash
-returned differing bytes between uncached reads, including at 500 kHz SWD.
-[SEGGER documents that erased MSPM0 flash has no fixed read value](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check)
-and requires the controller's blank check. Therefore the current utility's
-whole-flash byte comparisons and all-FF fresh-main predicate are unsuitable for
-erased regions. This observation does not establish a cable or silicon fault.
+J-Link commissioning development is **stopped** at the user's checkpoint.
+Host correction commit `6ef5ce2` and the capture stop report `9b161cb` preserve
+the current implementation. The latest offline checks passed **89 MSPM0 tests
+and 19 ESP32/client tests**. All five script variants compiled in J-Link V9.32.
+The pinned runtime sources, binaries and original CSC repair guards still match.
 
-The host correction uses controller blank maps for all erased words and exact
-readback for programmed words, including programmed all-ones words. The actual
-J-Link verifier is exercised as C against a model with changing erased reads,
-occupied FF words, changed data, incomplete references and timeout/error states.
-It uses host-side J-Link APIs only. BCR and BSL CRCs are checked; older raw-byte
-snapshots/plans are rejected. Existing installed-CSC reset, PC, halt, bank-mapping
-and permission guards are retained. The MCU binaries remain unchanged.
+Fresh-board hardware qualification established a working SWD connection at
+VTref 3.303 V and a successful TI DSSM Wait-for-Debug/NRST handshake. The strict
+factory guard passed with PC `0x01000004`, SECSTATUS `1`, FWEPROTMAIN `0` and
+FWPROTMAINDATA `0`. TI's factory CSC-disabled policy already sets INITDONE; it
+must not be confused with the CSC-enabled repair state, SECSTATUS `4`.
 
-Factory SECSTATUS=1 is accepted as inspection input (INITDONE, CSC absent), not
-as programming authorization. Fresh ROM reset/entry qualification and on-target
-performance of the complete blank scan are still pending. Programming cannot
-proceed unless the exact held state required by its guard is established. All
-previous inspection attempts requested no reset, erase or programming; their
-raw erased-byte captures are diagnostic evidence, not provisioning references.
+The following capture session did not invoke its `AfterHalt` callback. No full
+hardware blank scan ran, the MAIN/DATA/NONMAIN capture files/maps stayed empty,
+and no valid snapshot or provisioning plan was produced. J-Link also interpreted
+factory-read length `128` as hexadecimal (`0x128`, 296 bytes), rather than the
+intended 128 bytes. These limitations remain unfixed in the frozen J-Link path.
+No flash was erased or programmed on the fresh PCB. The known-good reference
+board was excluded from commissioning.
 
-References: [SEGGER erased value/blank checks](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check),
-[TI G3519 memory map, including 2 KiB NONMAIN](https://www.ti.com/lit/ds/symlink/mspm0g3519.pdf),
-SDK `DL_FlashCTL_blankVerify()` and `hw_flashctl.h` (one-word command, automatic
-address translation, DONE/PASS/VERIFYFAIL and protection behavior). The generic
-SEGGER table's older NONMAIN size is not used to override the device datasheet.
+Erased flash has no fixed read value; raw FF reads are not blank evidence.
+The host blank-map verifier passed native C model tests, including changing
+erased reads, occupied FF words and data/timeout/error cases. Interpreter
+compilation and model tests did not prove live callback dispatch, actual complete
+scan performance or native programmer behavior. Those checks remain outstanding.
+The failed/raw captures are diagnostic evidence, not usable backup references.
+BCR/BSL CRC, image/vector/node, journal, geometry, hash and exact-scope validation
+logic remains reusable without changing the embedded firmware.
 
-Fresh-device commissioning using the new utility is a checkpoint, not a passed
-hardware test. Its initial blank-vector reset/entry state must be checked before
-any write. After reviewed provisioning, validate normal boot, genuine replies,
-selection across resets, both-direction updates, interruption and rollback on the
-fresh PCB. A successful build/model test/CRC alone is not hardware validation.
-A different board needs its own GPIO/clock/transceiver and recovery qualification;
-a different MSPM0 part is not automatically supported.
+The [XDS110/UniFlash workflow proposal](uniflash.md) uses TI-native programming,
+verification, memory export and generated CLI packages. It is not implemented or
+hardware qualified. Native blank-check granularity, journal padding/ECC behavior,
+reset/halt behavior, NONMAIN-only write scope and XDS110 CSC restoration need
+qualification before programming the fresh board. The existing CSC repair
+procedure remains the previously validated J-Link recovery path.
+
+After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
+replies, cold-start persistence, updates in both directions and rollback checks.
+A successful build, model test or CRC alone is not hardware validation. Another
+board needs its own GPIO/clock/transceiver and recovery qualification; another
+MSPM0 part is not automatically supported.
+
+References: [TI factory boot/security behavior](https://www.ti.com/lit/ug/slau846/slau846.pdf),
+[SEGGER erased value/blank checks](https://kb.segger.com/TI_MSPM0G#Erased_value_and_Blank_Check),
+[TI G3519 memory map, including 2 KiB NONMAIN](https://www.ti.com/lit/ds/symlink/mspm0g3519.pdf).
+Private per-board logs/backups remain outside version control; never commit
+NONMAIN dumps or other potentially sensitive provisioning data.
 
 Formal brownout and timed power-loss testing remains **deferred by user decision**.
 Read-only review on the original target found BOR0 selected and active. The

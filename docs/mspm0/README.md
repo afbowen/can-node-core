@@ -5,7 +5,11 @@ Amiga Lighting Controller, with Classic CAN at 500 kbit/s. Its lighting enables
 remain disabled. ESP32 remains in `src/`; MSPM0 runtime code is in `mspm0/`.
 Both use the unchanged root `protocol.json` and `host/flash.py`.
 
-[Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md)
+[Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash proposal](uniflash.md)
+
+J-Link fresh-board commissioning is stopped with an unvalidated capture path.
+Use the linked validation status and TI-native workflow proposal before planning
+further provisioning. The embedded runtime remains the validated implementation.
 
 ## Build the reference example
 

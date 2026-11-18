@@ -2,8 +2,12 @@
 
 This port preserves the validated dual-bank CSC architecture. Fresh-board
 commissioning with the packaged utility is **not yet hardware validated**.
-Stop at inspection/plan review until the fresh-device reset behavior and exact
-per-board write scope have been checked. Do not test on the working controller.
+J-Link commissioning development is stopped; the commands below describe the
+frozen, incomplete host path and must not be used to commission a board. The
+factory reset guard passed, but capture never ran and no valid plan exists.
+See [current validation status](validation.md) and the
+[proposed TI-native XDS110/UniFlash workflow](uniflash.md). The previously validated
+installed-CSC recovery procedure is retained. Do not test on the working controller.
 
 ## Fresh-board commissioning
 

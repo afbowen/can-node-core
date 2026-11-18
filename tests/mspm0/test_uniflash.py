@@ -60,6 +60,14 @@ class UniFlashTests(unittest.TestCase):
                         BUILD / 'nonmain-baseline/bcr.bin', self.board)
         return review.sha((self.plan / 'plan.json').read_bytes())
 
+    def capture(self, directory, state, ff_blank=1):
+        actual = {name: (bytes(ff_blank if value == 2 else value for value in data)
+                         if name.endswith('.blank') else data)
+                  for name, data in state.items()}
+        review.write_references(directory, actual)
+        (directory / 'secstatus.bin').write_bytes(struct.pack('<I', 1))
+        (directory / 'dhcsr.bin').write_bytes(struct.pack('<I', 0x20003))
+
     def test_ram_diagnostic_rejects_flash_load_or_binary_difference(self):
         native.validate_helper(self.snapshot)
         path = self.snapshot / 'blank_check.elf'
@@ -136,21 +144,88 @@ class UniFlashTests(unittest.TestCase):
 
         def run(probe, helper_dir, output, operation, extra=()):
             self.assertEqual(int(extra[-1]), 0)
-            review.write_references(output / 'before', states[0])
-            review.write_references(output / 'after', states[1])
+            self.capture(output / 'before', states[0])
+            self.capture(output / 'after', states[1])
             path = output / 'after/main.blank'
             data = bytearray(path.read_bytes())
             data[-1] = 0  # Unexpected occupied FF word outside the write scope.
             path.write_bytes(data)
-            for name in ('before', 'after'):
-                (output / name / 'secstatus.bin').write_bytes(struct.pack('<I', 1))
-                (output / name / 'dhcsr.bin').write_bytes(struct.pack('<I', 0x20003))
             return 'STAGE VERIFIED: 0\n'
 
         with patch.object(native, 'run_native', side_effect=run) as runner:
             with self.assertRaisesRegex(ValueError, 'complete-state'):
                 review.program(self.plan, 'MG000001', approval, True)
             self.assertEqual(runner.call_count, 1)
+
+    def test_programmed_ff_accepts_both_blank_results_with_exact_bytes(self):
+        approval = self.make_plan()
+        _, states = review.load_plan(self.plan, approval)
+        self.assertEqual(states[1]['main.blank'][0x29e0 // 8], 2)
+        for result in (0, 1):
+            with self.subTest(result=result):
+                directory = self.root / ('ff-' + str(result))
+                self.capture(directory, states[1], result)
+                native.verify_capture(directory, states[1])
+
+    def test_programmed_ff_bad_raw_readback_is_rejected(self):
+        approval = self.make_plan()
+        _, states = review.load_plan(self.plan, approval)
+        for result in (0, 1):
+            with self.subTest(result=result):
+                directory = self.root / ('bad-ff-' + str(result))
+                self.capture(directory, states[1], result)
+                path = directory / 'main.bin'
+                data = bytearray(path.read_bytes())
+                data[0x29e0] = 0xfe
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    native.verify_capture(directory, states[1])
+
+    def test_erased_padding_and_journal_guards_remain_strict(self):
+        approval = self.make_plan()
+        _, states = review.load_plan(self.plan, approval)
+        for region, offset in [('main', 0x3000 // 8), ('data', 0x3840 // 8)]:
+            with self.subTest(region=region):
+                directory = self.root / region
+                self.capture(directory, states[5])
+                path = directory / (region + '.blank')
+                data = bytearray(path.read_bytes())
+                self.assertEqual(data[offset], 1)
+                data[offset] = 0
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'complete-state'):
+                    native.verify_capture(directory, states[5])
+
+    def test_expected_only_value_cannot_enter_hardware_capture(self):
+        approval = self.make_plan()
+        _, states = review.load_plan(self.plan, approval)
+        directory = self.root / 'invalid-map'
+        self.capture(directory, states[1])
+        path = directory / 'main.blank'
+        data = bytearray(path.read_bytes())
+        data[0x29e0 // 8] = 2
+        path.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, 'hardware blank map'):
+            native.verify_capture(directory, states[1])
+
+    def test_native_all_stages_and_upper_resume_preserve_ff_guards(self):
+        approval = self.make_plan()
+        _, states = review.load_plan(self.plan, approval)
+        calls = []
+
+        def run(probe, helper_dir, output, operation, extra=()):
+            stage = int(extra[-1])
+            calls.append(stage)
+            self.capture(output / 'before', states[stage])
+            self.capture(output / 'after', states[stage + 1])
+            return 'STAGE VERIFIED: ' + str(stage) + '\n'
+
+        with patch.object(native, 'run_native', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            review.program(self.plan, 'MG000001', approval, True)
+            self.assertEqual(calls, list(range(6)))
+            calls.clear()
+            review.program(self.plan, 'MG000001', approval, True, 'upper-csc')
+            self.assertEqual(calls, [1])
 
 
 if __name__ == '__main__':

@@ -56,7 +56,7 @@ function guard(nativeFlash) {
 }
 var helperElf = String(arguments[2]);
 var helperBin = String(arguments[3]);
-function capture(directory) {
+function capture(directory, expected) {
     new java.io.File(directory).mkdirs();
     if (session.memory.readData(0, 0x400b2048, 32) != 1 ||
         session.memory.readData(0, 0x400b2000, 32) != 0 ||
@@ -104,14 +104,18 @@ function capture(directory) {
     for (var region = 0; region < names.length; ++region) {
         var count = sizes[region] / 8;
         var map = read(0x20200020 + offset, count);
+        var written = expected ? bytes(expected + "/" + names[region] + ".blank") : null;
+        if (written && written.length != count) { throw "Expected map length differs"; }
         var content = java.nio.ByteBuffer.allocate(region == 2 ? 2048 : sizes[region]).array();
         java.util.Arrays.fill(content, -1);
         for (var i = 0; i < count;) {
             var flag = map[i] & 255;
-            if (flag == 1) { ++i; continue; }
-            if (flag != 0) { throw "Unexpected blank status"; }
+            if (flag != 0 && flag != 1) { throw "Unexpected blank status"; }
+            // A programmed all-FF word can pass BLANKVERIFY (SLAU846F 6.3.6).
+            // Always read it exactly; canonical FF is only for unused words.
+            if (flag == 1 && (!written || written[i] != 2)) { ++i; continue; }
             var start = i++;
-            while (i < count && map[i] == 0) { ++i; }
+            while (i < count && (map[i] == 0 || (written && written[i] == 2))) { ++i; }
             var data = read(bases[region] + start * 8, (i - start) * 8);
             java.lang.System.arraycopy(data, 0, content, start * 8, data.length);
         }
@@ -134,7 +138,15 @@ function compare(actual, expected) {
     var files = ["main.bin", "main.blank", "data.bin", "data.blank",
                  "nonmain.bin", "nonmain.blank", "factory.bin"];
     for (var i = 0; i < files.length; ++i) {
-        equal(bytes(actual + "/" + files[i]), bytes(expected + "/" + files[i]), files[i]);
+        var captured = bytes(actual + "/" + files[i]);
+        var reference = bytes(expected + "/" + files[i]);
+        if (/\.blank$/.test(files[i]) && captured.length == reference.length) {
+            for (var word = 0; word < reference.length; ++word) {
+                if (captured[word] != 0 && captured[word] != 1) { throw "Invalid captured blank status"; }
+                if (reference[word] == 2) { reference[word] = captured[word]; }
+            }
+        }
+        equal(captured, reference, files[i]);
     }
     print("COMPLETE STATE VERIFIED: " + expected);
 }
@@ -184,7 +196,7 @@ try {
             (stage == 4 && length != 64) || (stage == 5 && length != 1024)) {
             throw "Payload outside stage scope";
         }
-        capture(output + "/before");
+        capture(output + "/before", String(arguments[5]));
         compare(output + "/before", String(arguments[5]));
         guard();
         if (stage < 4) {
@@ -200,7 +212,7 @@ try {
         guard(true);
         equal(read(addresses[stage], length), bytes(payload), "programmed payload");
         session.options.setString("FlashEraseSelection", "Do not erase Flash memory");
-        capture(output + "/after");
+        capture(output + "/after", String(arguments[6]));
         compare(output + "/after", String(arguments[6]));
         print("STAGE VERIFIED: " + stage);
     } else { throw "Unknown operation"; }

@@ -95,6 +95,21 @@ def inspect(probe, directory, helper, board):
     print('TI-native fresh-board snapshot verified; application held in RAM parking loop:', directory)
 
 
+def verify_capture(directory, expected):
+    actual = review.read_regions(directory)
+    for name, reference in expected.items():
+        captured = actual[name]
+        if name.endswith('.blank'):
+            # Only explicitly programmed all-FF words have expected value 2.
+            matches = len(captured) == len(reference) and all(
+                a == b or b == 2 for a, b in zip(captured, reference))
+        else:
+            matches = captured == reference
+        if not matches:
+            raise ValueError('Native complete-state readback differs: ' + name)
+    review.check_factory_post_state(directory)
+
+
 def program(directory, probe, allow_nonmain, stage, manifest, states):
     if probe != manifest['probe'] or not allow_nonmain:
         raise ValueError('Require matching probe and explicit --allow-nonmain')
@@ -113,8 +128,6 @@ def program(directory, probe, allow_nonmain, stage, manifest, states):
         if log.count('STAGE VERIFIED: ' + str(index)) != 1:
             raise ValueError('Missing native stage verification')
         for captured, expected in ((operation / 'before', states[index]), (operation / 'after', states[index + 1])):
-            if review.read_regions(captured) != expected:
-                raise ValueError('Native complete-state readback differs')
-            review.check_factory_post_state(captured)
+            verify_capture(captured, expected)
         print('TI-native complete state verified; application held in RAM parking loop:', label, flush=True)
     print('No application started. Deliberate BOOTRST/cold boot remains:', run)

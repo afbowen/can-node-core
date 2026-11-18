@@ -135,7 +135,7 @@ passed; installed-CSC repair guards and runtime firmware remain unchanged.
 
 The externally connected fresh Amiga still needs complete hardware qualification,
 including journal, NONMAIN activation and CAN acceptance. Offline tests pass
-**97 MSPM0 tests and 19 ESP32/client tests**, with pinned runtime source/binary
+**102 MSPM0 tests and 19 ESP32/client tests**, with pinned runtime source/binary
 equivalence intact.
 
 The complete read-only scan then exposed an incorrect NONMAIN assumption:
@@ -145,6 +145,17 @@ sector, read-only after INITDONE. The commissioning payload now covers only
 `0x41c00000–0x41c003ff`; the second sector is read/compared and never included
 in a write or blank command. The full 2 KiB backup is retained. No NONMAIN
 programming was attempted during these checks; runtime firmware is unchanged.
+
+Fresh-Amiga inspection passed after external XDS110 isolation. The first lower
+CSC write passed exact payload readback and preservation of all complete-state
+bytes, but the host stopped on one BLANKVERIFY result at all-FF word `0x29e0`.
+SLAU846F §6.3.6 documents that all-ones programming can still pass BLANKVERIFY.
+The native host correction requires raw readback at such explicitly programmed
+words and accepts either blank result there; unused regions retain strict guards.
+Offline regression cases reproduce that result, reject corrupt FF readback and
+unexpected occupancy in CSC/journal padding, and cover resuming at upper CSC
+without rewriting the correct lower copy. No further hardware write was attempted;
+all application slots, DATA/journal and NONMAIN/OTP remain as initially captured.
 
 After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
 replies, cold-start persistence, updates in both directions and rollback checks.

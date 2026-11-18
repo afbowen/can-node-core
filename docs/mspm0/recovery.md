@@ -44,7 +44,10 @@ script uses FlashCTL BLANKVERIFY on every 8-byte MAIN, data and NONMAIN word.
 Programmed words are read twice and must agree. No diagnostic runs on the MCU.
 Each `.bin` is a canonical reference: hardware-blank words use FF placeholders;
 its `.blank` sidecar records 1 for genuinely erased words and 0 for programmed
-words. A programmed all-ones word remains distinct from an erased word. Raw
+words. With the qualified J-Link ECC programming settings, programmed all-ones
+words failed BLANKVERIFY. This is not a general guarantee: SLAU846F §6.3.6 states
+that all-ones programming can also pass; the [native procedure](uniflash-commissioning.md)
+requires raw readback for those known programmed words. Raw
 bytes from erased words are not a valid preservation reference. Factory identity
 is read separately and checked for consistency. Swapped/RX/IP states are rejected.
 The blank scan has a 45-second time budget; incomplete scans cannot create a plan.
@@ -157,7 +160,8 @@ This path never provisions or repairs an existing CSC-enabled board.
 
 After journal programming, its first eight words must be occupied and all other
 248 words genuinely blank; the second page remains untouched. Never program FF
-padding or an entire journal image. An occupied all-ones word fails the check.
+padding or an entire journal image. The qualified J-Link ECC path detects
+programmed all-ones padding; BLANKVERIFY alone cannot prove it was never written.
 BCR and BSL signatures/JAMCRCs must both be valid before preparing a plan.
 NONMAIN configuration values change only `0x41c00018` (CSC), `0x41c0001a` (swap), both AABB→FFFF,
 and the BCR JAMCRC at `0x41c000b4`. All other bytes are preserved, including debug,

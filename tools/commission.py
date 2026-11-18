@@ -319,7 +319,7 @@ def validate_fresh(contents, snapshot):
         raise ValueError('Factory flash/SRAM geometry is not MSPM0G3519-compatible')
 
 
-def expected_states(original, boot, app, journal, nonmain):
+def expected_states(original, boot, app, journal, nonmain, programmer='jlink'):
     states = [dict(original)]
     images = {'boot.bin': boot, 'app.bin': app, 'journal-record.bin': journal,
               'nonmain-proposed.bin': nonmain}
@@ -332,6 +332,12 @@ def expected_states(original, boot, app, journal, nonmain):
         state[region] = bytes(data)
         mask = bytearray(state[map_name(region)])
         mask[offset // 8:(offset + len(images[name]) + 7) // 8] = bytes((len(images[name]) + 7) // 8)
+        if programmer == 'uniflash':
+            # SLAU846F 6.3.6: programming all ones may still pass BLANKVERIFY.
+            # Expected-only value 2 requires raw readback and accepts either result.
+            for start in range(0, len(images[name]), 8):
+                if images[name][start:start + 8] == b'\xff' * 8:
+                    mask[(offset + start) // 8] = 2
         state[map_name(region)] = bytes(mask)
         states.append(state)
     return states
@@ -475,7 +481,7 @@ def load_plan(directory, approval=None):
     return manifest, expected_states(original, (directory / 'boot.bin').read_bytes(),
                                      (directory / 'app.bin').read_bytes(),
                                      (directory / 'journal-record.bin').read_bytes(),
-                                     (directory / 'nonmain-proposed.bin').read_bytes())
+                                     (directory / 'nonmain-proposed.bin').read_bytes(), programmer)
 
 
 def programming_guard(bootstrap, boot, before=None, after=None):

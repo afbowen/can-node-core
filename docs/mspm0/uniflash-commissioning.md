@@ -87,6 +87,13 @@ Keep these private per-device files and hashes. The plan retains exact originals
 hardware blank maps, identity, permitted sectors and NONMAIN differences. Inspect
 the actual plan before further hardware access. Do not reuse another board's dump.
 
+BLANKVERIFY is required for unused regions; programmed bytes require exact raw
+readback. [SLAU846F §6.3.6](https://www.ti.com/lit/pdf/slau846) notes that programming
+all ones can still pass BLANKVERIFY. Native expected references therefore use
+map value `2` only for explicitly programmed all-FF words: force raw readback and
+accept either hardware blank result. Actual hardware maps contain only `0`/`1`.
+Unused words and all other preservation comparisons remain strict.
+
 ## Guarded programming holds
 
 Use the actual reviewed plan SHA256, not a placeholder or a copied approval:
@@ -103,6 +110,11 @@ stages; explicitly tell the operator when to hold/release. Each operation verifi
 the complete expected before/after MAIN, DATA, NONMAIN, identity and hardware
 blank maps. PC/security/mapping changes stop further operations immediately.
 There is no automatic erase/retry/reset recovery.
+
+After a stop, retain power and inspect the saved captures before another hold.
+An already correct stage need not be programmed again: select the next stage
+only after its complete expected-before state has been reviewed. Never edit
+snapshots or reference hashes to bypass a failed check.
 
 MAIN uses explicit MAIN-only sector ranges. Journal programming has **no erase**
 and loads exactly 64 bytes at `0x41d03800`; the other 248 journal words must remain

@@ -2,9 +2,11 @@
 
 **Basic native erase/program/verify is qualified on the LP-MSPM0G3519.**
 The standalone UniFlash `BlankCheck` timeout does not block this workflow.
-Full commissioning is **not yet qualified**. The next target is the fresh Amiga
-PCB, using the LaunchPad's XDS110 externally and the unchanged Amiga binaries.
-No LaunchPad clock port or CAN hardware is needed. Amiga flash remains untouched.
+Full commissioning is **not yet qualified**. Qualification uses the fresh Amiga
+PCB with the LaunchPad's XDS110 externally and the unchanged Amiga binaries.
+The lower CSC copy has been written and read back exactly. Programming stopped
+on an all-FF BLANKVERIFY expectation; no subsequent stage or NONMAIN write ran.
+No LaunchPad clock port or CAN hardware is needed.
 
 The validated updater sources, binaries, flash layout, CAN protocol and recovery
 guards are unchanged. J-Link commissioning development remains frozen.
@@ -111,7 +113,8 @@ but configured read/reset/program/verify commands exited normally.
 The initial LaunchPad placement check programmed **upper CSC**, at
 `0x40000–0x42b6f`, erasing only MAIN `0x40000–0x42bff`. TI full verification and
 exact readback passed with the pinned CSC SHA256. Hardware BLANKVERIFY confirmed
-its literal all-FF word at `0x429e0` was programmed. NONMAIN remained unchanged;
+its literal all-FF word at `0x429e0` failed the blank check on that LaunchPad.
+This result is not guaranteed for all-FF programming (see below). NONMAIN remained unchanged;
 all 256 journal words remained genuinely blank.
 
 The PC guard stopped the next operation: PC changed from SRAM to `0x762` in the
@@ -144,6 +147,18 @@ CSC/app1 are staged but not booted, and CSC remains disabled in NONMAIN.
 The 64-byte DATA/journal write, NONMAIN activation, application boot and CAN
 acceptance remain unqualified with UniFlash. They will be tested on the Amiga,
 using its hardware-validated firmware and clock/pin configuration.
+
+On the fresh Amiga, the complete read-only factory inspection passed. The first
+lower-CSC operation passed native verification, immediate raw payload readback,
+and exact complete-state bytes. The only mismatch was BLANKVERIFY passing at
+the image's all-FF word `0x29e0`, where the old host expectation required failure.
+[SLAU846F §6.3.6](https://www.ti.com/lit/pdf/slau846) explicitly allows this after
+all-ones programming; a passing result alone cannot establish that the loader
+skipped the word. The host correction forces raw readback for known programmed
+FF words and accepts either blank result only there. It retains strict unused
+region checks. Saved captures verify all other MAIN, DATA/journal, NONMAIN/OTP
+and identity contents were preserved. The MCU was parked in private SRAM.
+No runtime firmware change or retry was made.
 
 The new native path below is prepared and tested through MAIN programming; complete factory
 programming and recovery remain **pending hardware qualification on the Amiga**.

@@ -1,15 +1,97 @@
-# Proposed XDS110 / UniFlash commissioning workflow
+# XDS110 / UniFlash commissioning qualification
 
-Proposal only. No UniFlash implementation, installation or hardware operations
-have been performed. J-Link commissioning development is stopped. The validated
-runtime, CAN protocol, flash layout and existing CSC recovery remain unchanged.
+UniFlash **9.7.1.5912** is installed on Ubuntu 22.04 at
+`/home/adam.bowen/ti/uniflash_9.7.1`. The official Linux installer SHA256 is
+`40bc8f3c06c437d1b313f1f06fe1c6d9eb5366fe61cbed6d54eb0124ccb35a7b`,
+verified against TI's download page. The user installed `libgconf-2-4` and TI's
+USB permission rules. No change to the validated MCU firmware, flash layout,
+protocol or existing CSC recovery was made. J-Link commissioning remains frozen.
+
+## LaunchPad results
+
+The LP-MSPM0G3519 is connected by USB, with no external Amiga target attached.
+XDS110 serial `MG000001` enumerates correctly. TI's first connection automatically
+updated **probe** firmware from 3.0.0.31 to **3.0.0.45**; this did not program the
+MSPM0 application. The installed emulation package is **21.1.0.4116**.
+
+| Native operation | Result |
+| --- | --- |
+| Connect/halt onboard MCU | Passed; powered and halted Cortex-M0+ reported |
+| Read memory / export binaries | Passed, including MAIN, DATA, NONMAIN, factory and SECSTATUS |
+| Full verify against saved vectors | Passed with exit 0 |
+| Verify deliberately changed byte | Rejected at `0x20`, exit 1 |
+| System Reset | Passed, without requesting application run |
+| Existing host BCR/BSL/policy validation | Passed; factory SECSTATUS `1`, geometry `0x40801200` |
+| Native `BlankCheck` | **Blocked: `Flash Programmer: Timeout Blank Check failed!`** |
+| MSPM0 flash erase/program/NONMAIN provisioning | **Not attempted** |
+
+`BlankCheck` timed out with default settings as well as a selected MAIN range,
+and after native reset / selection of TI's ECC-SRAM initialization option. The
+last default-settings attempt failed after about 22 seconds. No reliable blank
+result or supported range/granularity has been established. Its underlying cause
+is not determined. Do not replace genuine blank evidence with raw erased-byte
+reads, weaken journal checks, or implement a custom flash driver to bypass this.
+
+The target vectors and BCR/BSL configuration/CRCs were rechecked after cleanup.
+Full raw exports are retained privately; erased bytes in them are not validated
+backup contents and must not be blindly restored as a complete flash image.
+The existing host provisioning logic accepted the factory BCR/BSL CRCs and the
+same proposed CSC/swap/checksum deltas, without writing NONMAIN.
+
+**Stop point:** obtain a TI-supported native blank-check/reset/range procedure
+before programming qualification. The fresh Amiga PCB remains disconnected and
+untouched. The full commissioning workflow below remains proposed, not passed.
+A [minimal TI support reproduction](uniflash-blankcheck.md) records the blocker.
+
+## Repeatable native read/verify workflow
+
+The small [MSPM0G3519/XDS110 CCXML](../../tools/mspm0/mspm0g3519-xds110.ccxml)
+is based on TI's shipped example with the device selection changed to G3519.
+It requires one connected XDS110; confirm the intended probe serial first.
+No flash policy is embedded in the CCXML. Always supply the required policy.
+The commands call the same native executable as TI's launcher and preserve
+quoted setting values; they introduce no programmer abstraction.
+
+```sh
+UNIFLASH_CCS_BASE="$HOME/ti/uniflash_9.7.1/deskdb/content/TICloudAgent/linux/ccs_base"
+UNIFLASH_DSLITE="$UNIFLASH_CCS_BASE/DebugServer/bin/DSLite"
+UNIFLASH_CONFIG="$PWD/tools/mspm0/mspm0g3519-xds110.ccxml"
+export PATH="$UNIFLASH_CCS_BASE/common/bin:$PATH"
+
+"$UNIFLASH_CCS_BASE/common/uscif/xds110/xdsdfu" -e
+"$UNIFLASH_DSLITE" flash --config="$UNIFLASH_CONFIG" \
+  --setting=FlashResetBeforeLoadSetting=0 \
+  --setting=FlashResetAfterLoadSetting=0 \
+  --setting='FlashEraseSelection=Do not erase Flash memory' \
+  --list-settings='.*' --list-ops --list-resets --timeout=25
+
+"$UNIFLASH_DSLITE" memory --config="$UNIFLASH_CONFIG" \
+  --range=0x0,0x20 --size=8 --output=vectors.bin --timeout=15
+# This G3519 export is 0x20 target words: verify the resulting 128-byte size.
+test "$(stat -c%s vectors.bin)" -eq 128
+
+"$UNIFLASH_DSLITE" flash --config="$UNIFLASH_CONFIG" \
+  --setting=FlashResetBeforeLoadSetting=0 \
+  --setting=FlashResetAfterLoadSetting=0 \
+  --setting='FlashEraseSelection=Do not erase Flash memory' \
+  --setting='VerifyAfterProgramLoad=Full verification' \
+  --setting=FlashVerification=false \
+  --verify "$PWD/vectors.bin,0x0" --timeout=15
+```
+
+Memory export lengths are **target words**, not bytes, on this configuration:
+requesting `0x80` exported 512 bytes; `0x20` exported 128. Check every output size.
+These are read/verify commands, not commissioning commands. Never add `--flash`,
+`--run`, destructive device commands or different erase settings to them casually.
+The bare `--help` invocation printed usage but hung in this installation; the
+configured connection/read/verify/reset commands returned normal exit codes.
 
 ## Use TI's device support directly
 
 Use desktop UniFlash for Linux with the **MSPM0G3519 on-chip device** and XDS110
 SWD connection. TI lists UniFlash 9.7.1 as current at this review; pin the installed
-version and device-support package after qualification. UniFlash was not found
-on PATH or in the checked standard TI installation directories on this host.
+version and device-support package after qualification. Use the installed
+`dslite.sh` or GUI entry point explicitly; it is not added to PATH.
 
 Start with UniFlash's GUI to inspect the G3519-specific settings and available
 operations, then export its **Standalone Command Line** package. Retain the
@@ -126,7 +208,7 @@ verification, memory export, reset selection and CLI-package generation. It does
 - Native NONMAIN programming preserves valid BCR/BSL, the exact approved scope
   and recovery access, with no reset before its complete verification.
 
-The full UniFlash workflow is therefore **not yet hardware qualified**. If native
+The full UniFlash workflow is therefore **not yet hardware qualified**; the current native `BlankCheck` timeout is the first blocker. If native
 support cannot meet a required check, stop and seek a documented TI-supported
 operation. Do not recreate a register-level programmer to force it through.
 

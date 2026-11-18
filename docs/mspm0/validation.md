@@ -99,12 +99,14 @@ The failed/raw captures are diagnostic evidence, not usable backup references.
 BCR/BSL CRC, image/vector/node, journal, geometry, hash and exact-scope validation
 logic remains reusable without changing the embedded firmware.
 
-The [XDS110/UniFlash workflow proposal](uniflash.md) uses TI-native programming,
-verification, memory export and generated CLI packages. It is not implemented or
-hardware qualified. Native blank-check granularity, journal padding/ECC behavior,
-reset/halt behavior, NONMAIN-only write scope and XDS110 CSC restoration need
-qualification before programming the fresh board. The existing CSC repair
-procedure remains the previously validated J-Link recovery path.
+[XDS110/UniFlash LaunchPad qualification](uniflash.md) established native
+connection/halt, memory export, full verification (positive and negative controls)
+and system reset with UniFlash 9.7.1.5912 / XDS110 firmware 3.0.0.45. Native
+`BlankCheck` timed out, including with vendor defaults. No MSPM0 flash erase,
+programming or NONMAIN provisioning was attempted. Programming qualification is
+blocked pending a TI-supported blank-check procedure. Journal padding/ECC,
+CSC reset/permissions, NONMAIN-only scope and XDS110 restoration remain unqualified.
+The existing CSC repair procedure remains the previously validated J-Link path.
 
 After reviewed provisioning, the fresh PCB still needs normal boot, genuine CAN
 replies, cold-start persistence, updates in both directions and rollback checks.

@@ -119,6 +119,21 @@ or NONMAIN recovery test was performed. Keep the original per-device snapshot,
 plan, firmware and complete native/CAN logs private and outside version control.
 Never commission a working board or reuse a different device's NONMAIN dump.
 
+An installed-CSC XDS110 reset/halt follow-up stopped before restoration. Initial
+connect/halt and NONMAIN/factory reads passed at SECSTATUS `0x1405`; TI's native
+Wait-for-Debug operation pulsed NRST, then SEC_AP reconnect failed with SWD-header
+error `-615`. GEL timed out at 20 seconds and the host stopped at 30 seconds.
+No erase/program operation was issued. The pre-CSC state and complete backup
+were not obtained; post-reset state and journal preservation are unverified.
+No runtime, flash guard or recovery-permission change was made. The cause has
+not been distinguished between physical contact and reset/reconnect behavior.
+A second, operator-authorized attempt pinned 500 kHz in the generated TI board
+data. Initial connection/readback passed and initial NONMAIN/factory contents
+matched, but the same SEC_AP reconnect error followed NRST. The host stopped on
+that first error. Lowering the clock did not qualify the required pre-CSC state;
+no erase, program or restoration was attempted. nRST/Vref capture or TI review
+is the next diagnostic step; no additional hardware operation is scheduled.
+
 This is development-stage evidence on one fresh Amiga PCB. Another board needs
 its own GPIO, clock, transceiver and recovery qualification; another MSPM0 part
 is not automatically supported. CRC/readback alone is not proof of a working

@@ -81,7 +81,28 @@ commissioning, which uses the qualified DriverLib hardware primitive. No custom
 flash driver or general debugger abstraction was added.
 
 This is factory commissioning only. XDS110 repair/restoration of an installed
-CSC-enabled target remains unqualified. Use independent CSC CAN recovery for
+CSC-enabled target remains unqualified. A subsequent write-free qualification
+halted the running Amiga at SECSTATUS `0x1405`, then invoked TI's shipped
+`MSPM0_Mailbox_WaitForDebug_Auto()`. The native NRST BOOTRST pulse completed,
+but SEC_AP reconnection failed with error `-615` (incorrectly formatted SWD
+header). GEL timed out at 20 seconds; the host stopped the process group at its
+30-second cap, without retry. No erase/program operation or restoration was
+attempted. The required pre-CSC SECSTATUS `4`/entry halt and full target backup
+were not established. Post-reset state and journal preservation remain unverified;
+contact loss versus reset/reconnect behavior is unresolved. This attempt is not
+a qualified recovery procedure.
+
+An operator-authorized retry used an explicitly pinned **500 kHz** clock,
+confirmed in TI's generated board data. Initial core connection and reads
+succeeded again; initial NONMAIN/factory contents matched the first attempt.
+The same `-615` error recurred at SEC_AP reconnect immediately after NRST.
+The host stopped at the first logged native error, without waiting for the GEL
+timeout or attempting erase/program. No full backup or restoration was performed.
+The lower clock did not resolve the problem. Verify the actual nRST pulse and
+Vref during the native reset, or review the minimal native reproduction with TI,
+before another attempt. No runtime or factory-commissioning tool changes were made.
+
+Use independent CSC CAN recovery for
 application failures and retain the previously validated
 [J-Link duplicated-CSC recovery procedure](recovery.md). Initial NONMAIN
 provisioning needs stable power. Formal brownout and timed power-loss tests remain

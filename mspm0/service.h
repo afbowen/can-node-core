@@ -19,7 +19,7 @@ struct fw_can_frame {
     uint8_t data[8];
 };
 
-extern const uint16_t fw_node_type; /* Local identity; no wire-format change. */
+extern const uint16_t fw_node_type;
 
 /* OS/board adapters own init, poll and handle. Only that owner touches the backend.
  * Bare-metal callers can use the same functions from their foreground loop.
@@ -27,6 +27,10 @@ extern const uint16_t fw_node_type; /* Local identity; no wire-format change. */
 struct boot_handoff;
 bool fw_service_init(const struct boot_handoff *handoff, uint32_t now_ms);
 void fw_service_poll(uint32_t now_ms);
+/* Call after RX and application TX. idle=false drops this due heartbeat;
+ * fw_driver_try_send() must be nonblocking and owned by this same caller.
+ */
+void fw_service_heartbeat(uint32_t now_ms, bool idle);
 bool fw_service_handle(const struct fw_can_frame *frame, uint32_t now_ms);
 bool fw_service_reserved_id(uint16_t id);
 

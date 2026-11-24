@@ -38,19 +38,23 @@ static void service_task(void *argument)
     for (;;) {
         fw_service_poll(hw_millis());
         struct fw_can_frame frame;
+        bool infrastructure_received = false;
         for (unsigned i = 0; i < 32 && fw_driver_receive(&frame); ++i) {
-            if (!fw_service_handle(&frame, hw_millis()) &&
-                xQueueSend(app_rx, &frame, 0) != pdPASS) {
+            if (fw_service_handle(&frame, hw_millis())) {
+                infrastructure_received = true;
+            } else if (xQueueSend(app_rx, &frame, 0) != pdPASS) {
                 fw_service_fail();
             }
         }
         /* Update replies are sent directly by this same owner during RX. Send
          * at most one app frame per pass, only when its hardware buffer is free.
          */
-        if (fw_service_watchdog_allowed(hw_millis()) &&
-            xQueuePeek(app_tx, &frame, 0) == pdPASS && fw_driver_try_send(&frame)) {
+        bool app_pending = xQueuePeek(app_tx, &frame, 0) == pdPASS;
+        if (fw_service_watchdog_allowed(hw_millis()) && app_pending &&
+            fw_driver_try_send(&frame)) {
             xQueueReceive(app_tx, &frame, 0);
         }
+        fw_service_heartbeat(hw_millis(), !infrastructure_received && !app_pending);
         vTaskDelay(1);
     }
 }

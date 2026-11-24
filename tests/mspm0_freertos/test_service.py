@@ -2,6 +2,7 @@
 import contextlib
 import ctypes as C
 import io
+import json
 import os
 from pathlib import Path
 import struct
@@ -59,6 +60,10 @@ LIB.service_model_start.argtypes = [U32, U32]
 LIB.service_model_start.restype = C.c_bool
 LIB.service_model_time.argtypes = [U32]
 LIB.service_model_feeds.restype = U32
+LIB.fw_service_heartbeat.argtypes = [U32, C.c_bool]
+LIB.service_model_busy.argtypes = [C.c_bool]
+LIB.service_model_heartbeat_count.restype = U32
+LIB.service_model_last_heartbeat.argtypes = [C.POINTER(Frame)]
 
 
 def array(data):
@@ -279,7 +284,7 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(LIB.fw_service_watchdog_allowed(0x101))
 
     def test_dispatch_protects_updater_address_ranges(self):
-        for base in (0x600, 0x640, 0x680):
+        for base in (0x600, 0x640, 0x680, 0x6c0):
             for node in range(32):
                 frame = Frame(base + node, 1, (BYTE * 8)(flash.Command.PING))
                 self.assertTrue(LIB.fw_service_reserved_id(frame.id))
@@ -296,6 +301,101 @@ class ServiceTests(unittest.TestCase):
         # Image header reserved words and version remain compatible with CSC.
         self.assertEqual(struct.unpack_from('<8I', APP, 0x100),
                          (0x414c4331, 1, 0x4000, 1, int(os.environ.get('FW_BUILD_ID', '1')), 0, 0, 0))
+
+    def heartbeat(self, idle=True):
+        LIB.fw_service_heartbeat(int(self.bus.now * 1000) & NONE, idle)
+        frame = Frame()
+        LIB.service_model_last_heartbeat(C.byref(frame))
+        return bytes(frame.data)
+
+    def test_heartbeat_matches_executing_build_metadata_and_byte_order(self):
+        self.bus.advance(1)
+        feeds = LIB.service_model_feeds()
+        data = self.heartbeat()
+        identity = json.loads((BUILD / 'build-manifest.json').read_text())
+        self.assertEqual(struct.unpack('<HIBB', data),
+                         (1, int(identity['short_revision'], 16), int(identity['dirty']), 0))
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
+        self.assertEqual(LIB.service_model_feeds(), feeds)  # No heartbeat watchdog feed.
+        frame = Frame()
+        LIB.service_model_last_heartbeat(C.byref(frame))
+        self.assertEqual((frame.id, frame.length), (0x6c1, 8))
+
+    def test_heartbeat_intervals_skip_missed_periods_without_catchup(self):
+        self.bus.advance(0.999)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        self.bus.advance(5.001)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
+        for _ in range(10):
+            self.heartbeat()
+        self.bus.advance(0.999)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
+        self.bus.advance(0.002)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 2)
+
+    def test_busy_can_drops_due_heartbeat_and_does_not_advance_counter(self):
+        self.bus.advance(1)
+        LIB.service_model_busy(True)
+        self.heartbeat()
+        LIB.service_model_busy(False)
+        self.bus.advance(0.5)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        self.bus.advance(0.5)
+        self.assertEqual(self.heartbeat()[-1], 0)
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
+
+    def test_updater_and_application_traffic_defer_heartbeat_without_queuing(self):
+        self.bus.advance(1)
+        self.heartbeat(idle=False)
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        self.assertTrue(self.command(bytes([flash.Command.PING])))
+        self.heartbeat()  # Not retried after this due interval was dropped.
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        self.command(struct.pack('<BI', flash.Command.BEGIN, len(APP)))
+        self.bus.advance(1)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        self.command(bytes([flash.Command.ABORT]))
+        self.bus.advance(1)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
+
+    def test_pending_flag_follows_this_boot_and_explicit_confirmation(self):
+        self.update(confirm=False)
+        self.bus.advance(1)
+        self.assertEqual(self.heartbeat()[6] & 6, 4)
+        self.command(struct.pack('<BI', flash.Command.CONFIRM, load().boot_id))
+        self.bus.advance(1)
+        self.assertEqual(self.heartbeat()[6] & 6, 0)
+
+    def test_counter_wraps_after_255_accepted_heartbeats(self):
+        for count in range(257):
+            self.bus.advance(1.001)
+            self.assertEqual(self.heartbeat()[-1], count & 255)
+        self.assertEqual(LIB.service_model_heartbeat_count(), 257)
+
+    def test_heartbeat_does_not_keep_a_failed_application_alive(self):
+        self.bus.now = 1.001
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        LIB.fw_service_app_progress(1001)
+        self.heartbeat()
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+
+    def test_heartbeat_scheduling_across_millisecond_wrap(self):
+        start = 0xffffff00
+        self.assertTrue(LIB.service_model_start(0, start))
+        LIB.fw_service_app_progress(start)
+        LIB.fw_service_app_progress((start + 900) & NONE)
+        LIB.fw_service_heartbeat((start + 999) & NONE, True)
+        self.assertEqual(LIB.service_model_heartbeat_count(), 0)
+        LIB.fw_service_heartbeat((start + 1000) & NONE, True)
+        self.assertEqual(LIB.service_model_heartbeat_count(), 1)
 
 
 if __name__ == '__main__':

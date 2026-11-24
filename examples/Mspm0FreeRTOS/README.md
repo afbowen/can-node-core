@@ -1,7 +1,8 @@
 # MSPM0G3519 FreeRTOS application
 
 Minimal application behind the existing CSC: Classic CAN echo `0x500` → `0x501`,
-plus the unchanged CAN firmware updater. Lighting outputs remain disabled.
+plus the unchanged CAN firmware updater and automatic 1 Hz identity heartbeat.
+Lighting outputs remain disabled.
 This is the Amiga PCB configuration (16 MHz crystal, PA12 TX / PA13 RX,
 500 kbit/s), not a TCU or LaunchPad hardware configuration.
 
@@ -13,7 +14,9 @@ resets with exact image/journal evidence through boot 41. After an additional
 operator-confirmed power interruption, boot 42 passed the final CAN check.
 The unchanged build-1 image is ready to freeze as this board's development baseline.
 The existing NoRTOS echo example, CSC, protocol and host flasher are unchanged.
-Heartbeat and its monitor are deferred.
+The pre-heartbeat baseline is preserved at annotated tag
+`mspm0-freertos-validated-2026-11-24` (commit `e207a57`). Heartbeat validation is
+recorded separately in [heartbeat-validation.md](../../docs/mspm0/heartbeat-validation.md).
 
 See the [hardware qualification record and resume commands](../../docs/mspm0/freertos-validation.md).
 
@@ -37,7 +40,9 @@ The GCC startup, flags and SDK FreeRTOS configuration come from the working
 validated application. POSIX, DPL and CCS are not needed.
 
 `make` produces `build/app.elf`, `app.map` and `app.bin`, and builds no CSC or
-NONMAIN artifacts. `SDK_DIR` defaults to `../mspm0-sdk` beside this repository;
+NONMAIN artifacts. It also generates `fw_build_metadata.h` and
+`build-manifest.json` in that ignored build directory. `SDK_DIR` defaults to
+`../mspm0-sdk` beside this repository;
 override `SYSCONFIG`, `CROSS_COMPILE`, `BUILD_DIR` or `HOST_CC` as needed.
 Clean or use a separate build directory when changing tool paths, flags or
 `BUILD_ID` (the existing numeric image-header build field, default 1).
@@ -105,9 +110,54 @@ should not contain spaces. There is no dependency on the original
 #define FW_NODE_TYPE 0x0001U
 ```
 
-Node ID must be 1–31 and match the installed CSC. Node type must be 1–65535;
-it is retained as the read-only `fw_node_type` symbol only. No identity bytes
-are added to the existing image header or CAN protocol in this milestone.
+Node ID must be 1–31 and match the installed CSC. Node type must be 1–65535.
+Calling `fw_start()` automatically enables the heartbeat through the existing
+CAN service task. No heartbeat task, timer or application callback is needed.
+Identity uses a separate CAN message; the existing image header and updater
+wire protocol remain unchanged. See the [CAN ID registry](../../docs/can-id-allocation.md).
+
+### Git identity and heartbeat monitor
+
+`FW_REPOSITORY` defaults to `$(CURDIR)`, the consuming project's make directory.
+Git finds that directory's enclosing repository; it does not use the updater
+script/submodule's directory. Thus a TCU project advertises its firmware commit,
+not its `can-fw-update` dependency commit. Set `FW_REPOSITORY` explicitly if your
+build directory is outside the firmware repository. The reference example uses
+the enclosing `can-fw-update` repository when built here.
+
+Every make invocation refreshes metadata, rewriting files only when content
+changes. The header embeds the first eight hexadecimal commit digits as a
+32-bit value and a dirty bit. The manifest retains the full commit SHA and
+whether an explicit override was used. No timestamps or absolute paths enter
+these files. Tracked/staged changes and changed/dirty submodules set dirty,
+including untracked content within a submodule. Ordinary untracked files in the
+consuming repository are ignored; add application inputs to Git before relying
+on a clean identity. These flags are diagnostics, not build attestation.
+
+Source exports without Git fail clearly unless given a full revision override:
+
+```sh
+make FW_REVISION=0123456789abcdef0123456789abcdef01234567 FW_DIRTY=0
+```
+
+`FW_REVISION` accepts a full 40- or 64-digit SHA. `FW_DIRTY=0` or `1` explicitly
+overrides cleanliness; without Git and without a dirty override it defaults to
+dirty. Release tooling is responsible for the accuracy of explicit overrides.
+The numeric `BUILD_ID` remains the existing independent image-header field.
+
+With SocketCAN already configured at the board's bitrate:
+
+```sh
+python3 host/heartbeat.py --channel can0
+python3 host/heartbeat.py --channel can0 --offline-timeout 5
+```
+
+The passive monitor never sends frames. It displays all observed nodes and marks
+them offline after three seconds by default; unknown node types stay numeric.
+`host/heartbeat_protocol.py` provides the decoder/node state without terminal or
+CAN I/O for future GUI reuse. Recovery/CSC transmission is deferred, so recovery
+boots may be silent. Heartbeats report this executing application's compiled
+metadata and its current pending-confirmation state.
 
 Applications include `freertos.h` and use four functions:
 
@@ -130,9 +180,10 @@ One statically allocated task owns MCAN, protocol state and the flash backend.
 It runs at priority 2; the example application runs at priority 1. Separate RX/TX
 queues each hold eight application frames. Each pass receives at most 32 hardware
 frames, handles updater traffic first, then attempts one queued app transmission
-and delays one tick. Application tasks must not access MCAN or backend functions
-directly. Updater ranges `0x600–0x61f`, `0x640–0x65f`, `0x680–0x69f` are reserved;
-other nodes' updater traffic is consumed rather than sent to the application.
+then considers one heartbeat and delays one tick. Application tasks must not
+access MCAN or backend functions directly. Updater ranges `0x600–0x61f`,
+`0x640–0x65f`, `0x680–0x69f` and heartbeat range `0x6c0–0x6df` are reserved;
+other nodes' infrastructure traffic is consumed rather than sent to the application.
 The copied hardware filter currently accepts only `0x500–0x67f`.
 
 Updater replies use the existing single hardware TX buffer, with a bounded
@@ -141,6 +192,15 @@ waiting for a free hardware buffer. RX application queue overflow latches a
 health failure; the example also treats a failed echo enqueue as fatal. The
 queues are bounded, not a promise of lossless operation at every bus load.
 There is no hard real-time latency guarantee during flash operations.
+
+Heartbeat encode/timing is portable C in `common/heartbeat.[ch]`. The first frame
+is due after one second; each due interval is consumed even when RX/update work,
+application TX, or a busy hardware buffer prevents transmission. Active transfers
+suppress heartbeat. There is no backlog or catch-up burst. The counter increments
+only on hardware acceptance and wraps at 255. An already submitted frame cannot
+be preempted; update responses have higher CAN arbitration priority. Heartbeats
+neither feed the watchdog nor supply application progress, and stop on a latched
+health failure. Loaded buses/programming may exceed the monitor's offline timeout.
 
 FreeRTOS owns SysTick, SVC and PendSV at the application's VTOR (`0x4000`).
 The adapter requires 1 ms, 32-bit ticks, static allocation and tickless idle off.
@@ -174,7 +234,13 @@ progress, call `fw_service_poll()` and offer frames to `fw_service_handle()`;
 existing `hardware.h` operations and gate every watchdog feed with
 `fw_service_watchdog_allowed()`. If reusing `application_driver.c`, provide the
 monotonic millisecond clock and a suitable `fw_driver_wait()` (a no-op is adequate
-for a foreground loop). Do not call service/backend methods concurrently. This
+for a foreground loop). After RX and application TX, call
+`fw_service_heartbeat(now_ms, idle)`; pass false when higher-priority work was
+handled or application TX is queued. Supply the nonblocking
+`fw_driver_try_send()` operation, compile `common/heartbeat.c`, and generate
+`fw_build_metadata.h` with `tools/git_metadata.py` using the consuming repository.
+The FreeRTOS Make include and adapter already do all of this.
+Do not call service/backend methods concurrently. This
 milestone leaves the validated bare-metal example on its existing integration.
 
 The application retains the original 32-byte image format, logical link address

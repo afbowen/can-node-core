@@ -74,3 +74,11 @@ from source and integrates the same updater through a small application service.
 CAN updates, rollback, application-stall watchdog recovery and repeated
 power-cycle/software-reset persistence passed on the Amiga board;
 see the [hardware record and remaining limits](docs/mspm0/freertos-validation.md).
+
+The application service now includes an automatic 1 Hz identity heartbeat, with
+Git metadata from the consuming firmware repository. See the
+[CAN ID registry and payload](docs/can-id-allocation.md) and
+[integration instructions](examples/Mspm0FreeRTOS/README.md).
+Monitor nodes without sending traffic: `python3 host/heartbeat.py --channel can0`.
+The pre-heartbeat reference is tagged `mspm0-freertos-validated-2026-11-24`;
+[heartbeat qualification](docs/mspm0/heartbeat-validation.md) is tracked separately.

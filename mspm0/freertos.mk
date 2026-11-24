@@ -6,6 +6,9 @@ BOARD_DIR ?= $(CURDIR)/board
 APP_SOURCES ?= $(CURDIR)/app_main.c
 BUILD_DIR ?= $(CURDIR)/build
 BUILD_ID ?= 1
+FW_REPOSITORY ?= $(CURDIR)
+FW_REVISION ?=
+FW_DIRTY ?=
 SYSCONFIG ?= $(HOME)/ti/sysconfig_1.28.2/sysconfig_cli.sh
 CROSS_COMPILE ?= arm-none-eabi-
 HOST_CC ?= gcc
@@ -21,13 +24,14 @@ DRIVERLIB := $(SDK_DIR)/source/ti/driverlib/lib/gcc/m0p/mspm0gx51x/driverlib.a
 CPUFLAGS := -mcpu=cortex-m0plus -march=armv6s-m -mthumb -mfloat-abi=soft
 CFLAGS := $(CPUFLAGS) -std=c99 -O2 -g -Wall -Wextra -Werror \
           -ffunction-sections -fdata-sections -MMD -MP
-CPPFLAGS := -I$(CURDIR) -I$(MSPM0_DIR) -I$(BUILD_DIR) -I$(BUILD_DIR)/board \
+CPPFLAGS := -I$(CURDIR) -I$(MSPM0_DIR) -I$(UPDATER_DIR)/common -I$(BUILD_DIR) -I$(BUILD_DIR)/board \
             -I$(SDK_DIR) -I$(SDK_DIR)/source -I$(SDK_DIR)/source/third_party/CMSIS/Core/Include \
             -I$(KERNEL_DIR)/include -I$(KERNEL_DIR)/portable/GCC/ARM_CM0 \
             @$(BUILD_DIR)/board/device.opt -include $(CURDIR)/app_config.h \
             -DFW_NODE=FW_NODE_ID -DFW_BUILD_ID=$(BUILD_ID)
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(CORE) $(SERVICE))) \
-           $(BUILD_DIR)/startup.o $(BUILD_DIR)/board.o $(BUILD_DIR)/board_init.o
+           $(BUILD_DIR)/startup.o $(BUILD_DIR)/board.o $(BUILD_DIR)/board_init.o \
+           $(BUILD_DIR)/heartbeat.o
 APP_OBJECTS := $(addprefix $(BUILD_DIR)/app/,$(notdir $(APP_SOURCES:.c=.o)))
 KERNEL_OBJECTS := $(addprefix $(BUILD_DIR)/kernel/,$(addsuffix .o,$(KERNEL)))
 LDFLAGS := $(CPUFLAGS) -nostartfiles --specs=nano.specs --specs=nosys.specs \
@@ -35,11 +39,24 @@ LDFLAGS := $(CPUFLAGS) -nostartfiles --specs=nano.specs --specs=nosys.specs \
            -Wl,--defsym=FLASH_ORIGIN=0x4000,--defsym=FLASH_LENGTH=0x3c000 \
            -T$(MSPM0_DIR)/linker.lds
 TEST_DIR := $(UPDATER_DIR)/tests/mspm0_freertos
-HOST_FLAGS := -std=c99 -Wall -Wextra -Werror -I$(CURDIR) -I$(MSPM0_DIR) -I$(BUILD_DIR) \
+HOST_FLAGS := -std=c99 -Wall -Wextra -Werror -I$(CURDIR) -I$(MSPM0_DIR) -I$(UPDATER_DIR)/common -I$(BUILD_DIR) \
               -include $(CURDIR)/app_config.h -DFW_NODE=FW_NODE_ID -DFW_BUILD_ID=$(BUILD_ID)
 
-.PHONY: all check-sdk test clean
+.PHONY: all check-sdk test clean FORCE
 all: $(BUILD_DIR)/app.bin
+
+FORCE:
+
+# Check every invocation; unchanged content keeps its mtime and object identity.
+$(BUILD_DIR)/fw_build_metadata.h: FORCE $(UPDATER_DIR)/tools/git_metadata.py
+	python3 $(UPDATER_DIR)/tools/git_metadata.py --repository "$(FW_REPOSITORY)" \
+	    --header $@ --manifest $(BUILD_DIR)/build-manifest.json \
+	    --revision "$(FW_REVISION)" --dirty "$(FW_DIRTY)"
+
+$(BUILD_DIR)/service.o: $(BUILD_DIR)/fw_build_metadata.h
+
+$(BUILD_DIR)/heartbeat.o: $(UPDATER_DIR)/common/heartbeat.c $(UPDATER_DIR)/common/heartbeat.h $(BUILD_DIR)/board.stamp
+	$(CROSS_COMPILE)gcc $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 # Build the pinned kernel sources, never a stale/precompiled FreeRTOS library.
 check-sdk:
@@ -89,7 +106,8 @@ $(BUILD_DIR)/app.bin: $(BUILD_DIR)/app.elf
 
 $(BUILD_DIR)/libservice_test.so: $(addprefix $(MSPM0_DIR)/,$(addsuffix .c,$(CORE) service)) \
     $(UPDATER_DIR)/tests/mspm0/flash_model.c $(TEST_DIR)/service_model.c \
-    $(BUILD_DIR)/protocol_constants.h $(MSPM0_DIR)/service.h $(CURDIR)/app_config.h
+    $(UPDATER_DIR)/common/heartbeat.c $(UPDATER_DIR)/common/heartbeat.h \
+    $(BUILD_DIR)/protocol_constants.h $(BUILD_DIR)/fw_build_metadata.h $(MSPM0_DIR)/service.h $(CURDIR)/app_config.h
 	$(HOST_CC) $(HOST_FLAGS) -fPIC -shared $(filter %.c,$^) -Wl,--wrap=hw_watchdog_feed -o $@
 
 test: all $(BUILD_DIR)/libservice_test.so

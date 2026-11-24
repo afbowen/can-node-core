@@ -14,6 +14,13 @@ persistence. The unchanged build-1 image is ready to freeze as this board's
 development reference. See the
 [qualification record and remaining limits](freertos-validation.md).
 
+Applications using that service automatically send a best-effort 1 Hz heartbeat
+after `fw_start()`. Configure `FW_NODE_ID` / `FW_NODE_TYPE` in `app_config.h`;
+Git metadata comes from the consuming project's repository. See
+[CAN infrastructure IDs](../can-id-allocation.md), the example's build/monitor
+instructions, and [heartbeat validation](heartbeat-validation.md).
+The pre-heartbeat baseline remains tagged `mspm0-freertos-validated-2026-11-24`.
+
 [Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash qualification](uniflash.md)
 
 [External XDS110 commissioning](uniflash-commissioning.md) passed fresh-Amiga

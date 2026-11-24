@@ -68,3 +68,9 @@ See the [MSPM0 build and submodule integration guide](docs/mspm0/README.md),
 [fresh-board XDS110 commissioning](docs/mspm0/uniflash-commissioning.md),
 [J-Link recovery](docs/mspm0/recovery.md), and
 [validation/remaining limits](docs/mspm0/validation.md).
+
+The [MSPM0 FreeRTOS example](examples/Mspm0FreeRTOS/README.md) builds the SDK kernel
+from source and integrates the same updater through a small application service.
+CAN updates, rollback, application-stall watchdog recovery and repeated
+power-cycle/software-reset persistence passed on the Amiga board;
+see the [hardware record and remaining limits](docs/mspm0/freertos-validation.md).

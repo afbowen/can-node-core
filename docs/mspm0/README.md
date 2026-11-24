@@ -5,6 +5,15 @@ Amiga Lighting Controller, with Classic CAN at 500 kbit/s. Its lighting enables
 remain disabled. ESP32 remains in `src/`; MSPM0 runtime code is in `mspm0/`.
 Both use the unchanged root `protocol.json` and `host/flash.py`.
 
+A new [GCC/FreeRTOS application example](../../examples/Mspm0FreeRTOS/README.md)
+adds a small application service behind the same CSC. It builds the pinned SDK
+kernel from source and leaves this validated NoRTOS example unchanged. Its
+offline tests and CAN hardware checks pass, including both update directions,
+rollback, application-stall watchdog recovery and repeated power-cycle/software-reset
+persistence. The unchanged build-1 image is ready to freeze as this board's
+development reference. See the
+[qualification record and remaining limits](freertos-validation.md).
+
 [Recovery and commissioning](recovery.md) · [Validation and limitations](validation.md) · [XDS110/UniFlash qualification](uniflash.md)
 
 [External XDS110 commissioning](uniflash-commissioning.md) passed fresh-Amiga

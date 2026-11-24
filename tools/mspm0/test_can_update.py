@@ -20,7 +20,8 @@ from test_can import interface_status, error_counters
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['interrupt', 'confirm', 'trial', 'rollback', 'watchdog'])
+    parser.add_argument('mode', choices=['interrupt', 'confirm', 'trial', 'rollback',
+                                        'watchdog', 'service-watchdog'])
     parser.add_argument('image', type=Path)
     parser.add_argument('--channel', default='can0')
     parser.add_argument('--node', type=int, default=1)
@@ -75,9 +76,24 @@ def main():
                 report['after_transfer_interface'] = interface_status(args.channel)
                 if error_counters(before) != error_counters(report['after_transfer_interface']):
                     raise RuntimeError('CAN errors occurred during transfer before reboot')
-                if args.mode == 'watchdog':
-                    # The deliberate startup loop cannot answer CAN. Leave the
-                    # 1-second reboot delay and nominal 5-second WWDT0 interval quiet.
+                if args.mode in ('watchdog', 'service-watchdog'):
+                    if args.mode == 'service-watchdog':
+                        # stalled_app.c reports progress once, then suspends its
+                        # app task. Prove the service still answers before the
+                        # one-second health lease expires; never confirm it.
+                        time.sleep(1.2)  # Existing one-second reboot delay + boot.
+                        report['service_trial_pings'] = []
+                        for _ in range(2):
+                            status = session.ping()
+                            expected = (report['before_boot']['boot_id'] + 1) & 0xffffffff
+                            if not status.pending or status.boot_id != expected:
+                                raise RuntimeError(f'Stalled app service did not start: {status}')
+                            report['service_trial_pings'].append({**vars(status),
+                                'seconds_after_end': time.time() - report['end_ack_time']})
+                            time.sleep(0.25)
+                    # Avoid transmitting while the watchdog resets our only
+                    # other ACK-capable node. The startup-hang fixture has no
+                    # service; the service-stall fixture loses its health lease.
                     time.sleep(8)
                     report['watchdog_quiet_seconds'] = 8
                     status = session.ping()

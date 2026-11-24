@@ -105,7 +105,7 @@ blank result only there. Unused-region, PC, security, mapping and write-scope
 guards remain strict. The already-correct lower CSC was preserved during resume.
 No runtime firmware, protocol, ESP32 source or binary was changed.
 
-Current offline checks pass **102 MSPM0 tests and 19 ESP32/client tests**, with
+At that commissioning checkpoint, offline checks passed **102 MSPM0 tests and 19 ESP32/client tests**, with
 pinned runtime source/binary equivalence intact. An offline replay of the actual
 native JavaScript capture/comparison functions also accepted both FF blank
 results while rejecting corrupt raw FF readback and out-of-scope occupancy.
@@ -139,6 +139,23 @@ its own GPIO, clock, transceiver and recovery qualification; another MSPM0 part
 is not automatically supported. CRC/readback alone is not proof of a working
 application. The original reference board's wider reset/watchdog coverage remains
 separate from this fresh-board qualification.
+
+## FreeRTOS application qualification
+
+On 2026-11-22, the same Amiga CAN setup ran the GCC/FreeRTOS example behind the
+unchanged CSC. CAN-only updates, explicit confirmation, both bank directions,
+interrupted transfer, real 120-second rollback, application-stall watchdog
+recovery, and FreeRTOS ↔ NoRTOS transitions passed. No debugger operation, CSC or
+NONMAIN programming was used. The new service-watchdog test preserves raw-error
+rejection and adds four host regressions. Subsequent journal/identity captures
+proved durable FreeRTOS confirmation, explained an earlier startup-budget
+fallback, and verified three controlled power cycles and two software resets
+through healthy boot 41. The operator confirmed a subsequent power interruption;
+boot 42 passed the final CAN observation. The full suites now pass 146 tests,
+and unchanged FreeRTOS build 1 is ready to freeze as this board's development
+reference baseline.
+See [the FreeRTOS record](freertos-validation.md) for evidence, failed native
+post-reset checks, voltage-measurement limits and the current checkpoint.
 
 ## Remaining validation and limits
 

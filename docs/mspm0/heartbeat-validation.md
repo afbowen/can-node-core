@@ -1,5 +1,13 @@
 # Application heartbeat qualification
 
+The four approved CAN transfers passed on 2026-11-24. The board now runs
+**confirmed heartbeat B, boot 47, revision `1e838f91`, clean**, with the verified
+unchanged NoRTOS build 2 retained as fallback by the normal updater workflow.
+The actual Python monitor captured dirty A → offline during NoRTOS → clean B,
+including the pending-to-confirmed transition. No CSC, NONMAIN, protocol or
+runtime firmware correction was needed during qualification. TC2070 remained
+disconnected throughout.
+
 ## Preserved baseline
 
 Before heartbeat changes, commit `e207a57c595f7a98fc97cfa3363ce2a97e4d4ca1`
@@ -66,22 +74,35 @@ An implementation checkpoint and clean candidate B provide the second real Git
 identity without manufacturing a revision override. Both candidates' full
 manifests and exact image hashes are retained in the ignored artifact directory.
 
+Implementation checkpoint: `1e838f91e51ba2f57c5f3f7282207f09b01f3611`.
+Candidate B is also 20,584 bytes, revision `1e838f91`, dirty false, SHA256
+`961dc199cdc942da2df9a6566c4f37ad6b68011e4094437a4142a9287643d6f1`.
+All 25 FreeRTOS/service/artifact tests passed again against this clean build.
+Neither artifact uses a revision/dirty override. Saved images are
+`build/heartbeat-20261124/artifacts/heartbeat-{A,B}.bin`, with corresponding
+`heartbeat-{A,B}-manifest.json`, ELF/map and generated metadata headers.
+
 The first preliminary CAN check found confirmed boot 43, uptime 738 seconds,
 rather than the prior session's boot 42. It stopped without any transfer/reset;
-no CAN error frame was seen. Operator clarification of an intervening power/reset
-event is requested before proceeding. The original failed report is preserved:
+no CAN error frame was seen. The operator confirmed one intervening power/reset
+event, accounting for the advance. A fresh observation then passed 48 PINGs and
+20 correct echoes at the same confirmed boot 43 (uptime 930 seconds), with zero
+raw errors/counter increases and no bus-off. The original failed report is preserved:
 `build/heartbeat-20261124/pre-install-boot42-can.json`.
+The successful observation is `pre-install-boot43-can.json` in that directory.
 
-## Hardware checkpoint and proposed write scope
+## Approved hardware write scope
 
-**No heartbeat image has been installed yet. Approval is required first.**
-TC2070 stays disconnected. CSC, NONMAIN, image header, journal format, wire
-protocol and host flasher are unchanged. No SWD programming is planned.
+The operator explicitly approved all four transfers, including the temporary
+erase/reprogram of the inactive bare-metal copy. TC2070 stayed disconnected.
+CSC, NONMAIN, image header, journal format, wire protocol and host flasher remain
+unchanged. No SWD operation, direct journal write or physical reset/power cycle
+was performed during these transfers.
 
 A direct update from the last verified FreeRTOS slot 1 would erase the inactive
 slot 0 containing the validated bare-metal fallback. With two slots, two
 consecutive heartbeat updates cannot both retain that fallback without selecting
-the bare-metal image between installs. Proposed reviewed sequence:
+the bare-metal image between installs. The approved sequence was:
 
 1. Verify a stable, confirmed CAN boot and hashes of all host artifacts. Stop on
    unexpected boot state or errors; do not infer live bank identity from PING.
@@ -122,6 +143,114 @@ last observed mapping; the unchanged backend/driver always computes and guards
 the inactive bank from live hardware/journal state. Recheck all sizes/hashes and
 the confirmed boot immediately before any approved BEGIN.
 
+`build/heartbeat-20261124/installation-plan.json` fixes all four image hashes,
+lengths, erase spans and expected boots 43 → 44 → 45 → 46 → 47. The prepared
+`run-step.py` uses the unchanged host session, verifies each starting boot before
+BEGIN, requires the exact next pending boot, observes ten seconds, checks echo,
+and explicitly confirms. Heartbeat steps additionally require six matching 1 Hz
+frames both before and after confirmation, correct pending/dirty bits, and
+counter increments. A separate passive CLI records its actual table. All steps
+retain raw errors/counters and stop on failures without an automatic reinstall.
+Each step is individually invoked, never an automatic four-step loop. Preparation
+syntax/dry-run checks read artifacts only; `--execute` requires operator approval.
+
+## Hardware results — 2026-11-24
+
+Each saved `stepN-guard.json` verifies the exact artifact SHA256, image/node
+validation, byte length, sector rounding and approved inactive-bank boundaries
+before its transfer. The runner also checks the live confirmed boot before
+BEGIN and exact next pending boot after END. It runs one step at a time and
+refuses to overwrite a prior transaction report. No retry or corrective flash
+operation was needed.
+
+| Step | Image | Boot | Before CONFIRM | After CONFIRM |
+| --- | --- | --- | --- | --- |
+| 1 | Unchanged NoRTOS build 2 | 43 → 44 | Pending, 10-second verification, 20 correct echoes | Explicitly confirmed, 20 correct echoes |
+| 2 | Heartbeat A, dirty `e207a57c` | 44 → 45 | Pending, 10-second verification, six matching heartbeats, 20 correct echoes | Explicitly confirmed, six matching heartbeats with pending clear, 20 correct echoes |
+| 3 | Unchanged NoRTOS build 2 | 45 → 46 | Pending, 10-second verification, 20 correct echoes | Explicitly confirmed, 20 correct echoes |
+| 4 | Heartbeat B, clean `1e838f91` | 46 → 47 | Pending, 10-second verification, six matching heartbeats, 20 correct echoes | Explicitly confirmed, six matching heartbeats with pending clear, 20 correct echoes |
+
+All four reports are PASS, with zero raw CAN errors, counter increases or bus-off:
+`build/heartbeat-20261124/step{1,2,3,4}.json`. The installations required **160
+matching MCU echo replies**, including functional tests before each CONFIRM.
+Quiet-bus inter-frame intervals were 0.992683–0.993313 s for A and
+0.992841–0.993436 s for B (nominal 1 Hz). Both reported node 1, type 1. Flags
+changed `0x05 → 0x01` for A and `0x04 → 0x00` for B. Recovery/reserved bits
+remained clear; counters incremented by one in every measured interval.
+
+Expected journal selection after each successful confirmation is IDLE, no
+candidate, valid mask 3, attempts clear, with these confirmed/previous images:
+
+| Boot | Confirmed | Previous |
+| --- | --- | --- |
+| 44 | NoRTOS build 2 | Original FreeRTOS build 1 |
+| 45 | Heartbeat A | NoRTOS build 2 |
+| 46 | NoRTOS build 2 | Heartbeat A |
+| 47 | Heartbeat B | NoRTOS build 2 |
+
+The unchanged `fw_platform_confirm()` acknowledges only after `journal_store()`
+has programmed the CRC/commit seal and compared all 64 readback bytes. A fresh
+PING then showed the same boot with pending clear after each ACK. These are
+protocol/firmware-path confirmation results, **not independent raw journal
+snapshots or live bank telemetry**; no new generation number is claimed. NoRTOS
+identity is supported by the exact transferred artifact, complete backend
+write/readback and image validation, distinct pending boot and working echo.
+Heartbeat identity additionally comes directly from the executing application's
+compiled metadata. The final NoRTOS image was functionally validated at boot 46;
+the subsequent B transfer was restricted to the other application slot.
+
+The final 85-second observation passed **337 stable PINGs and 20 further
+matching echoes**, remaining confirmed at boot 47 from uptime 70 through 156
+seconds, beyond the original 120-second trial deadline. There were zero raw
+CAN errors/counter increases or bus-off. This brings the four-transfer/final
+check total to **180 matching MCU echo replies**. The continuous monitor still
+showed clean B with pending clear afterward and was stopped normally with
+Ctrl-C; no host validation process is left running. No unexpected boot, fallback,
+transport notification, flash behavior or firmware correction occurred.
+
+Final report: `build/heartbeat-20261124/final-confirmed-boot47-can.json`.
+The consolidated `hardware-results.json` retains all four outcomes, the final
+boot, test counts, evidence limits and selected monitor rows. Installation-plan
+and failed preliminary boot-42 reports are preserved rather than overwritten.
+No new raw journal snapshot, CSC/NONMAIN readback or physical power-cycle result
+is claimed. The unchanged firmware's bounded write/readback paths provide the
+preservation and confirmation guarantees used for this CAN-only qualification.
+
+The non-programming check can be repeated while that same boot remains running:
+
+```sh
+python3 host/heartbeat.py --channel can0
+python3 tools/mspm0/test_boot_can.py \
+  --image build/heartbeat-20261124/artifacts/heartbeat-B.bin \
+  --boot-id 47 --seconds 85 --channel can0 --node 1 \
+  --report /tmp/heartbeat-B-boot47-check.json
+```
+
+Review the expected boot after any power/reset event. `--image` supplies the
+host session artifact; this observation command does not transfer it or identify
+target bytes. The separate heartbeat identifies the executing firmware.
+
+### Actual Python monitor output
+
+One continuously running `python3 -u host/heartbeat.py --channel can0` recorded
+the transition below. These are selected real rows from
+`build/heartbeat-20261124/dirty-to-clean-monitor.log`, not synthetic examples:
+
+```text
+NODE  TYPE   REVISION  BUILD  RECOVERY PENDING COUNT  AGE(s)  STATUS
+   1      1  e207a57c  dirty  no       no         18     0.0  online
+   1      1  e207a57c  dirty  no       no         60     3.0  offline
+   1      1  1e838f91  clean  no       yes         0     0.8  online
+   1      1  1e838f91  clean  no       no         16     0.4  online
+```
+
+The offline interval is expected while the intermediate NoRTOS image runs
+without heartbeat. The same node row updates to B's new revision, clean bit,
+restarted counter and pending state; confirmation clears pending. Separate
+`step2-monitor.log` and `step4-monitor.log` also captured each image from its
+pending boot through confirmation and exited normally on SIGINT. No monitor
+process transmits CAN frames.
+
 ## Limits
 
 Recovery/CSC heartbeat and legacy ESP32/NoRTOS application integration are
@@ -129,6 +258,12 @@ deferred; those validated implementations remain unchanged. This milestone
 automatically enables heartbeat for applications using the new MSPM0 service;
 the portable codec/timer can be reused by other adapters. Offline status is a
 diagnostic timeout, not a safety indication. Busy CAN/active transfers can suppress
-heartbeats. Formal brownout, loaded scheduling/stack and other baseline limits in
-the FreeRTOS record still apply. Hardware results and readiness for
-`usmt-firmware/tcu/` remain pending the approved CAN installation tests.
+heartbeats. Hardware qualification used one node; multiple-node discovery/timeouts
+are covered offline, not yet on a loaded multi-node network. Formal brownout,
+loaded scheduling/stack and other baseline limits in
+the FreeRTOS record still apply. No additional cold power cycle or intentionally
+triggered rollback/watchdog fault was performed for this heartbeat-only change;
+those mechanisms retain their separate validated baseline coverage. The reference
+is ready as a development starting point for `usmt-firmware/tcu/`; adapt and
+qualify its board configuration and product scheduling before treating a TCU as
+hardware-validated. New firmware must use its own consuming repository's identity.

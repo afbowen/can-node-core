@@ -17,6 +17,9 @@ The existing NoRTOS echo example, CSC, protocol and host flasher are unchanged.
 The pre-heartbeat baseline is preserved at annotated tag
 `mspm0-freertos-validated-2026-11-24` (commit `e207a57`). Heartbeat validation is
 recorded separately in [heartbeat-validation.md](../../docs/mspm0/heartbeat-validation.md).
+The heartbeat milestone passed all four approved CAN transfers; clean image B
+is confirmed at boot 47, with unchanged NoRTOS build 2 as fallback. The passive
+Python monitor captured the real transition from dirty A to clean B.
 
 See the [hardware qualification record and resume commands](../../docs/mspm0/freertos-validation.md).
 
@@ -124,6 +127,8 @@ script/submodule's directory. Thus a TCU project advertises its firmware commit,
 not its `can-fw-update` dependency commit. Set `FW_REPOSITORY` explicitly if your
 build directory is outside the firmware repository. The reference example uses
 the enclosing `can-fw-update` repository when built here.
+If invoking this example directly inside an updater submodule rather than using
+the consuming project's Makefile, explicitly pass `FW_REPOSITORY=/path/to/firmware`.
 
 Every make invocation refreshes metadata, rewriting files only when content
 changes. The header embeds the first eight hexadecimal commit digits as a

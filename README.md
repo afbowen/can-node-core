@@ -81,4 +81,5 @@ Git metadata from the consuming firmware repository. See the
 [integration instructions](examples/Mspm0FreeRTOS/README.md).
 Monitor nodes without sending traffic: `python3 host/heartbeat.py --channel can0`.
 The pre-heartbeat reference is tagged `mspm0-freertos-validated-2026-11-24`;
-[heartbeat qualification](docs/mspm0/heartbeat-validation.md) is tracked separately.
+[heartbeat qualification](docs/mspm0/heartbeat-validation.md) records successful
+CAN installation of dirty/clean revisions and the actual monitor transition.

@@ -7,12 +7,26 @@
 // Prototype only: no authentication, use on a trusted CAN bus.
 class CanFwUpdate {
     public:
+        enum class State : uint8_t {
+            READY,
+            RECEIVING,
+            REBOOTING,
+            PENDING,
+            ROLLBACK
+        };
+        using BeforeUpdateCallback = void (*)(void* context);
+
         CanFwUpdate(uint8_t node_id = 1);
         // Call frequently after RX/application TX; feeds the watchdog.
         void poll(bool idle = true);   // false drops a due heartbeat
         bool handleMessage(const twai_message_t& msg);
         bool confirmFirmware();  // CONFIRM handler; applications leave validation to the host
         bool enableHeartbeat(uint16_t nodeType, uint32_t revision, bool dirty = false);
+        // Reads boot-time OTA state on first use; call poll() to service deadlines.
+        State state();
+        // Optional synchronous hook before Update.begin(), including BEGIN retries.
+        // Keep it short: make application outputs safe before flash can block.
+        void setBeforeUpdateCallback(BeforeUpdateCallback callback, void* context = nullptr);
 
     private:
 
@@ -22,14 +36,6 @@ class CanFwUpdate {
         static constexpr uint16_t kBlockBytes = CanFwUpdateProtocol::BLOCK_SIZE;
         // Exceeds the uploader's default block retry budget (5 attempts, 3 seconds each).
         static constexpr uint32_t kSessionTimeoutMs = 30000;
-
-        enum class State : uint8_t {
-            READY,
-            RECEIVING,
-            REBOOTING,
-            PENDING,
-            ROLLBACK
-        };
 
         struct StatusData {
             State state = State::READY;   // Current firmware update state
@@ -48,6 +54,8 @@ class CanFwUpdate {
         StatusData status_;                    // Runtime status for this updater instance
         uint8_t node_id_;                  // CAN node identifier
         uint8_t block_[kBlockBytes] = {};  // Temporary storage for one firmware data block
+        BeforeUpdateCallback beforeUpdate_ = nullptr;
+        void* beforeUpdateContext_ = nullptr;
 
         struct HeartbeatData {
             bool enabled = false;

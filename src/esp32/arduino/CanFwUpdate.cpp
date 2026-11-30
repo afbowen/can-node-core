@@ -6,7 +6,7 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 extern "C" {
-#include "../common/heartbeat.h"
+#include "../../../common/heartbeat.h"
 }
 
 // Tested ESP32 Arduino core 3.3.12 enables these settings.
@@ -48,6 +48,16 @@ extern "C" bool verifyRollbackLater() {
 
 CanFwUpdate::CanFwUpdate(uint8_t node_id)
     : node_id_(node_id) {}
+
+CanFwUpdate::State CanFwUpdate::state() {
+    initializeState();
+    return status_.state;
+}
+
+void CanFwUpdate::setBeforeUpdateCallback(BeforeUpdateCallback callback, void* context) {
+    beforeUpdate_ = callback;
+    beforeUpdateContext_ = context;
+}
 
 
 
@@ -188,7 +198,8 @@ void CanFwUpdate::publish_ping() {
     const uint16_t uptime = seconds > UINT16_MAX ? UINT16_MAX : uint16_t(seconds);
     m.data[6] = uint8_t(uptime);
     m.data[7] = uint8_t(uptime >> 8);
-    twai_transmit(&m, pdMS_TO_TICKS(100));
+    // Replies are best effort; host retries must not stall application work.
+    twai_transmit(&m, 0);
 }
 
 
@@ -434,8 +445,9 @@ bool CanFwUpdate::beginUpdate(uint32_t imageSize) {
     status_.nextSeq = 0;
     status_.blockReceiving = false;
 
-    if (!status_.expected || !Update.begin(status_.expected, U_FLASH))
-        return false;
+    if (!status_.expected) return false;
+    if (beforeUpdate_) beforeUpdate_(beforeUpdateContext_);
+    if (!Update.begin(status_.expected, U_FLASH)) return false;
 
     status_.lastActivityMs = millis();
     return true;
@@ -466,7 +478,7 @@ void CanFwUpdate::publish_status(Command cmd, ResultCode result) {
     for (int i = 0; i < 4; ++i) {
         m.data[2 + i] = uint8_t(status_.committed >> (8 * i));
     }
-    twai_transmit(&m, pdMS_TO_TICKS(100));
+    twai_transmit(&m, 0);
 }
 
 void CanFwUpdate::publish_confirmation(ResultCode result) {
@@ -477,7 +489,7 @@ void CanFwUpdate::publish_confirmation(ResultCode result) {
     m.data[1] = static_cast<uint8_t>(result);
     for (int i = 0; i < 4; ++i)
         m.data[2 + i] = uint8_t(bootId >> (8 * i));
-    twai_transmit(&m, pdMS_TO_TICKS(100));
+    twai_transmit(&m, 0);
 }
 
 

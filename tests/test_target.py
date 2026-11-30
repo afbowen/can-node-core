@@ -17,11 +17,13 @@ class TargetTests(unittest.TestCase):
             subprocess.run([
                 'g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                 '-I', str(ROOT / 'tests/fakes'), '-I', str(ROOT / 'src'),
-                str(ROOT / 'src/CanFwUpdate.cpp'), str(ROOT / 'tests/test_target.cpp'),
+                str(ROOT / 'src/esp32/arduino/CanFwUpdate.cpp'), str(ROOT / 'tests/test_target.cpp'),
                 portable, '-o', binary,
             ], check=True, capture_output=True, text=True)
             for scenario in ('confirm', 'deadline', 'late_confirm', 'rollback_error',
-                             'pending', 'watchdog', 'transfer', 'lost_ack', 'interrupted', 'sequence', 'crc'):
+                             'pending', 'watchdog', 'transfer', 'lost_ack', 'interrupted', 'sequence', 'crc',
+                             'lifecycle', 'lifecycle_timeout', 'lifecycle_abort', 'begin_failure',
+                             'write_failure', 'end_failure', 'busy_replies'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([binary, scenario], check=True, capture_output=True, text=True)
 

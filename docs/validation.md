@@ -4,8 +4,8 @@
 
 1. `protocol.json`, `tools/generate_protocol.py`, and the generated definitions:
    `ResultCode` replaces `Status`; existing numeric values and transfer frames are unchanged.
-2. `src/CanFwUpdate.h/.cpp`: boot identification, PING/CONFIRM, absolute rollback deadline,
-   and watchdog subscription.
+2. `src/CanFwUpdate.h` and `src/esp32/arduino/CanFwUpdate.cpp`: boot identification,
+   PING/CONFIRM, absolute rollback deadline, watchdog subscription, and application hooks.
 3. `host/flash.py`: session states, transfer retries, post-boot verification, and confirmation.
 4. `tests/`: deterministic client simulations and the production C++ handler running against
    fake ESP32 APIs. These tests do not emulate the ESP32 bootloader or watchdog hardware.
@@ -23,13 +23,13 @@ including Git metadata generation. After building:
 
 ```sh
 # Default: observe the pending image over CAN, then confirm it.
-python3 host/flash.py build/CanOtaExample/CanOtaExample.ino.bin --channel can0 --node 1
+python3 host/flash.py build/esp32c3_can_test/arduino/esp32c3_can_test.ino.bin --channel can0 --node 1
 
 # Observe for 1.5 times the measured transfer duration before confirmation.
-python3 host/flash.py build/CanOtaExample/CanOtaExample.ino.bin --verify-reflash
+python3 host/flash.py build/esp32c3_can_test/arduino/esp32c3_can_test.ino.bin --verify-reflash
 
 # Observe for an explicit duration instead.
-python3 host/flash.py build/CanOtaExample/CanOtaExample.ino.bin --verify-seconds 60
+python3 host/flash.py build/esp32c3_can_test/arduino/esp32c3_can_test.ino.bin --verify-seconds 60
 ```
 
 Match the SocketCAN bitrate to the application. The current example uses **500 kbit/s**.
@@ -117,6 +117,10 @@ The automated tests cover successful updates, partial blocks, lost DATA/END/CONF
 verification durations, changed boot IDs, decreasing uptime, CAN disconnection, confirmation
 refusal/timeouts, CRC/sequence errors, interrupted transfers, boot-time watchdog subscription,
 late confirmation, the absolute deadline, and rollback API failure.
+They also exercise state visibility, pre-flash callback ordering and context, retries,
+ABORT/session timeout, begin/write/end failures, callback removal, and lost replies with
+zero-wait CAN enqueue. Host tests verify the hook before fake flash operations; actual
+application GPIO behavior requires validation in the consuming application.
 
 Before installing on an inaccessible device, validate the following on a reachable ESP32-C3
 with a known good CAN-capable fallback in the other OTA slot. Automated fakes cannot verify
@@ -177,3 +181,53 @@ Physical power cuts, brownout behavior, loaded-network operation, and applicatio
 functional health remain deployment-specific qualification work. These bench
 results establish update confirmation and recovery on this board/configuration,
 not a general production or functional-safety certification.
+
+## Application integration checks — 2026-11-30
+
+Validated the application state API, pre-flash callback, zero-wait replies, and
+reorganized Arduino example in the working tree based on `3d60b451`. The wire
+definition and host utility were unchanged. All 40 automated tests passed,
+including 18 production C++ handler scenarios. Built the reference Makefile with
+Arduino CLI 1.2.2 and Arduino-ESP32 3.3.12, native USB, 4 MB flash, and default OTA
+partitions. The normal binary was 316240 bytes, within each 1310720-byte OTA slot.
+
+Used the ESP32-C3 revision 1.1 bench board on `/dev/ttyACM0`, CAN TX/RX GPIO2/3,
+transceiver standby GPIO21 low, and SocketCAN `can0` at 500 kbit/s. Updated over
+CAN throughout; the bootloader and partition table were not reflashed.
+
+| Hardware check | Observed result |
+| --- | --- |
+| Discard one DATA, END, and CONFIRM acknowledgment | Transfer recovered; new boot observed for ten seconds and confirmed; 46.0 seconds total |
+| Install serial-instrumented example using the new updater | New boot confirmed; serial showed PENDING followed by READY |
+| BEGIN, repeated BEGIN, and ABORT | Hook ran on each attempt before Arduino Update was running; state entered RECEIVING and returned to READY after ABORT |
+| Inactive transfer with repeated PING | Returned to READY exactly 30.0 seconds after the last BEGIN; same boot remained running and confirmed |
+| Restore normal example | CAN transfer and confirmation passed; instrumented source reported the pre-flash hook, RECEIVING, and REBOOTING before the normal image booted |
+| Reset after confirmation | Normal image remained selected; PING reported a new confirmed boot and normal heartbeats resumed |
+
+The instrumentation added serial logging to a temporary copy of the example;
+it did not drive application GPIO loads. Callback ordering against begin/write/end
+operations and flash failures was also checked using the production handler with
+fake hardware. Tower GPIO safe-state behavior still needs application-level testing.
+
+The final normal binary SHA-256 was
+`41a159a39ff8eefa69d2c1dfb54cc7c2a38b48973d637eccfbf3726fe5e44505`.
+The temporary instrumented binary SHA-256 was
+`c434c7205ac5259ed2777e11c4bb7fe7eb7a1f5fc043ac3c4c442d2b5a24b89f`.
+Both advertised revision `3d60b451` with the dirty flag set. The board was left
+running the confirmed normal example, with updater-capable images in both slots.
+
+One initial transfer stopped at 123648 bytes with host `ENOBUFS` while `can0` had
+`txqueuelen=10`; the original application remained running. The queue could not be
+changed without a sudo password and remained at 10. Restarting the transfer passed,
+as did the two subsequent full transfers. The usage guide now recommends a host
+transmit queue of 128 frames; that larger queue was not tested in this run.
+
+Raw CAN error/control notifications numbered 0 in the discarded-ACK run, 316 during
+instrumented installation, 334 during restoration, and 857 around the final reset.
+Communication recovered. These checks do not qualify error-free operation on a
+loaded bus, and do not add physical power-cut or brownout coverage.
+
+Temporary reports and serial logs were retained under `/tmp/can-node-confirm-hardware/`
+(runs `20261130T230733Z`, `20261130T230856Z`, `20261130T231049Z`,
+`20261130T231215Z`, and `20261130T231251Z`), with lifecycle event timing in
+`/tmp/can-node-app-integration-hardware/lifecycle.json`.

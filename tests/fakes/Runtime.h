@@ -100,14 +100,31 @@ inline FakeSerial Serial;
 struct FakeUpdate {
     bool active = false;
     bool ended = false;
-    int aborts = 0;
+    bool beginFails = false, writeFails = false, endFails = false;
+    int aborts = 0, begins = 0, writes = 0;
+    void (*beforeFlash)() = nullptr;
     std::vector<uint8_t> image;
-    bool begin(uint32_t, int) { active = true; image.clear(); return true; }
+    bool begin(uint32_t, int) {
+        if (beforeFlash) beforeFlash();
+        ++begins;
+        active = !beginFails;
+        image.clear();
+        return active;
+    }
     size_t write(uint8_t* data, size_t count) {
+        if (beforeFlash) beforeFlash();
+        ++writes;
+        if (writeFails) return 0;
         image.insert(image.end(), data, data + count);
         return count;
     }
-    bool end() { ended = true; active = false; return true; }
+    bool end() {
+        if (beforeFlash) beforeFlash();
+        if (endFails) return false;
+        ended = true;
+        active = false;
+        return true;
+    }
     void abort() { active = false; ++aborts; }
 };
 inline FakeUpdate Update;

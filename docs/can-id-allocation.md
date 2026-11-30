@@ -12,7 +12,7 @@ must be unique on a bus. Base IDs themselves (node 0) are reserved and unused.
 | `0x6C1–0x6DF` | `0x6C0` | Application node heartbeat |
 
 The updater allocations agree with `protocol.json`, the generated C++/Python
-constants, and `src/CanFwUpdate.cpp`. The heartbeat base is defined separately in
+constants, and `src/esp32/arduino/CanFwUpdate.cpp`. The heartbeat base is defined separately in
 `common/heartbeat.h` and `host/heartbeat_protocol.py`. Tests check agreement and
 disjoint ranges. Reserve these IDs in your application's CAN allocation and check
 other network participants for conflicts.

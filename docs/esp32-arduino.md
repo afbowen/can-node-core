@@ -2,33 +2,33 @@
 
 The example uses node ID **1**, **500 kbit/s** Classical CAN, TX on GPIO **2**, and RX
 on GPIO **3**. GPIO **21** drives the example board's transceiver standby pin low.
-Adapt these pins and the standby handling to your board. Use an external CAN
+These pins live in [`board_config.h`](../examples/arduino/esp32c3_can_test/board_config.h),
+separate from the updater. Adapt them and the standby handling to your board. Use an external CAN
 transceiver, a common ground, and termination at both ends of the bus. Use a trusted
 CAN bus: this protocol does not authenticate firmware or update requests.
 
 ## Install and build
 
-Install Arduino CLI and the ESP32 board package. The example has been built with
-Arduino-ESP32 **3.3.12**:
+Install Arduino CLI **1.2.2** and the ESP32 board package. The example Makefile
+checks CLI **1.2.2** and Arduino-ESP32 **3.3.12** before compiling:
 
 ```sh
 arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
 arduino-cli core install esp32:esp32@3.3.12 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
 ```
 
-Run the following from this repository's root. Generate identity before each build
-so the heartbeat describes the source being compiled. This board configuration enables
+Run the following from this repository's root. The Makefile generates identity before each build
+so the heartbeat describes the source being compiled. Its board configuration enables
 USB serial output on the ESP32-C3's native USB port and uses the default 4 MB OTA
 partition layout:
 
 ```sh
-python3 tools/git_metadata.py --repository "$PWD" \
-  --header build/metadata/fw_build_metadata.h --manifest build/metadata/build-manifest.json
-arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=default \
-  --library "$PWD" --build-path "$PWD/build/CanOtaExample" \
-  --build-property "compiler.cpp.extra_flags=-I\"$PWD/build/metadata\"" \
-  examples/CanOtaExample
+make -C examples/arduino/esp32c3_can_test
 ```
+
+The application binary is `build/esp32c3_can_test/arduino/esp32c3_can_test.ino.bin`;
+the identity manifest is `build/esp32c3_can_test/metadata/build-manifest.json`.
+Override `BUILD_ROOT` to put both directories elsewhere. The default target only builds.
 
 Select the board and flash size that match your hardware. The partition table must
 contain `otadata` and two OTA application slots (`ota_0` and `ota_1`). Each slot must
@@ -41,8 +41,7 @@ Install the bootloader, partition table, and updater-enabled application once ov
 USB. After building with the command above:
 
 ```sh
-arduino-cli upload --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=default \
-  --port /dev/ttyACM0 --input-dir build/CanOtaExample
+make -C examples/arduino/esp32c3_can_test upload-usb PORT=/dev/ttyACM0
 ```
 
 If necessary, use your board's BOOT/RESET buttons to enter the download bootloader.
@@ -56,7 +55,7 @@ the new uploader refuses to start a transfer to an unsupported image.
 
 Pass `--library /path/to/can-node-core` when compiling your own Arduino sketch, or
 install this repository as an Arduino library. See
-[`CanOtaExample.ino`](../examples/CanOtaExample/CanOtaExample.ino) for TWAI setup.
+[`esp32c3_can_test.ino`](../examples/arduino/esp32c3_can_test/esp32c3_can_test.ino) for TWAI setup.
 The application owns the CAN driver and receives messages:
 
 ```cpp
@@ -65,9 +64,14 @@ The application owns the CAN driver and receives messages:
 
 CanFwUpdate updater(1);  // Choose a unique node ID in 1..31.
 
+void makeOutputsSafe(void*) {
+    // Write application-specific safe GPIO levels here. Keep this short.
+}
+
 void setup() {
     // Initialize your CAN driver and other application hardware here.
     // Complete self-checks; reset if initialization fails.
+    updater.setBeforeUpdateCallback(makeOutputsSafe);
     updater.enableHeartbeat(1, FW_GIT_HASH, FW_GIT_DIRTY);  // Application type 1.
     // Leave firmware confirmation to the uploader's PING/CONFIRM exchange.
 }
@@ -75,9 +79,9 @@ void setup() {
 void loop() {
     twai_message_t msg;
     bool idle = true;
-    while (twai_receive(&msg, 0) == ESP_OK) {
+    for (unsigned received = 0; received < 32 && twai_receive(&msg, 0) == ESP_OK; ++received) {
         idle = false;
-        if (!updater.handleMessage(msg)) {
+        if (!updater.handleMessage(msg) && updater.state() == CanFwUpdate::State::READY) {
             // Handle application CAN traffic here.
         }
     }
@@ -101,6 +105,33 @@ Reserve these standard CAN IDs for each node:
 
 Every replacement application must include the updater and this integration to
 remain updateable over CAN.
+
+### Application outputs and update state
+
+`setBeforeUpdateCallback(callback, context)` registers an optional function pointer
+and caller-owned context. It runs synchronously before `Update.begin()` for every
+nonzero, correctly addressed/sized BEGIN accepted in READY or RECEIVING, including
+retries and attempts that subsequently fail flash initialization. A null callback
+removes the hook. It is not called for malformed, zero-size, unrelated, or pending-boot
+requests. The context must remain valid while registered. Do not reenter the updater
+or perform blocking work from the callback.
+
+Use the hook to put outputs safe before flash operations can stall the application.
+`state()` reads boot-time OTA status on first use and reports READY, RECEIVING,
+REBOOTING, PENDING, or ROLLBACK. It does not feed the watchdog or service deadlines;
+continue calling `poll()`. Keep outputs inhibited whenever your policy requires it,
+typically until READY. After ABORT, flash failure, or the 30-second session timeout,
+READY means the updater is available again, not that old application commands should
+be replayed. Require fresh commands before restoring outputs.
+
+Initialize GPIOs safely before servicing CAN and define reset-safe hardware levels.
+The callback cannot maintain a GPIO state through MCU reset or a power failure.
+The reference sketch has no application outputs; its hook is an integration placeholder.
+
+PING, transfer-status, CONFIRM, and heartbeat sends all use zero-wait TWAI enqueue.
+A full TX queue drops the reply; the host's existing acknowledgment retries and offset
+queries recover it. This removes queue-wait delays, but flash operations and application
+code can still block. It does not establish a hard real-time command timeout guarantee.
 
 ### Shared heartbeat and build identity
 
@@ -126,7 +157,8 @@ your application.
 When building a project that uses this library, pass **your firmware project's**
 directory to `git_metadata.py --repository`, even if the updater lives in a
 submodule. Generate the header outside Arduino's build directory and add its
-directory through `compiler.cpp.extra_flags`, as above. Repeat generation before
+directory through `compiler.cpp.extra_flags`; the reference Makefile's `metadata`
+and `build` targets show the commands. Repeat generation before
 every compile. The script reports tracked/staged changes and dirty submodules;
 ordinary untracked files in the consuming repository are ignored. Add application
 inputs to Git before relying on a clean identity. The manifest retains the full
@@ -189,13 +221,20 @@ at 500 kbit/s, skip this configuration:
 sudo ip link set can0 down
 sudo ip link set can0 type can bitrate 500000
 sudo ip link set can0 up
+sudo ip link set can0 txqueuelen 128
 ```
+
+The updater sends up to 32 data frames per block. A very small host transmit queue
+(for example, 10 frames) can intermittently fail with `No buffer space available`
+even on an otherwise healthy bus. Set `txqueuelen` to 128 before uploading, including
+when skipping the bitrate commands because the interface is already up. The host
+currently reports this send failure rather than retrying it; restart the transfer.
 
 Rebuild your application, then send the **application `.ino.bin`**. Do not send the
 merged image, bootloader, or partition table binary:
 
 ```sh
-.venv/bin/python host/flash.py build/CanOtaExample/CanOtaExample.ino.bin \
+.venv/bin/python host/flash.py build/esp32c3_can_test/arduino/esp32c3_can_test.ino.bin \
   --channel can0 --node 1
 ```
 

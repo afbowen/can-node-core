@@ -33,6 +33,7 @@ static void expectResult(Command cmd, ResultCode result, uint32_t expected) {
     assert(m.data[0] == static_cast<uint8_t>(cmd));
     assert(m.data[1] == static_cast<uint8_t>(result));
     assert(value(m) == expected);
+    assert(Fake::transmitTimeout == 0);
 }
 
 template<typename Callback>
@@ -81,6 +82,7 @@ static void testDeadline(bool viaConfirm, bool rollbackFails) {
     });
     assert(Fake::rollbacks == 1);
     assert(Fake::validations == 0);
+    assert(updater.state() == CanFwUpdate::State::ROLLBACK);
 }
 
 static void testPendingRejectsTransfer() {
@@ -143,6 +145,120 @@ static void testTransfer(const std::string& mode) {
     }
 }
 
+struct OutputProbe {
+    bool safe = false;
+    int calls = 0;
+};
+static OutputProbe outputs;
+
+static void prepareOutputs(void* context) {
+    assert(context == &outputs);
+    // This must run before begin(), including failed/retried BEGIN attempts.
+    assert(outputs.calls == Update.begins);
+    ++outputs.calls;
+    outputs.safe = true;
+}
+
+static void requireSafeOutputs() { assert(outputs.safe); }
+
+static void testLifecycle(const std::string& mode) {
+    CanFwUpdate updater;
+    updater.setBeforeUpdateCallback(prepareOutputs, &outputs);
+    assert(updater.state() == CanFwUpdate::State::PENDING);
+    assert(Fake::validations == 0 && outputs.calls == 0);
+    updater.handleMessage(confirm());
+    assert(updater.state() == CanFwUpdate::State::READY);
+    updater.handleMessage(frame(Command::BEGIN));  // Malformed length.
+    updater.handleMessage(frame(Command::BEGIN, {0, 0, 0, 0}));
+    auto other = frame(Command::BEGIN, {3, 0, 0, 0});
+    other.extd = true;
+    assert(!updater.handleMessage(other));
+    other.extd = false;
+    other.rtr = true;
+    assert(!updater.handleMessage(other));
+    assert(outputs.calls == 0 && Update.begins == 0);
+
+    Update.beforeFlash = requireSafeOutputs;
+    Update.beginFails = mode == "begin_failure";
+    updater.handleMessage(frame(Command::BEGIN, {3, 0, 0, 0}));
+    assert(outputs.calls == 1 && outputs.safe);
+    if (Update.beginFails) {
+        assert(updater.state() == CanFwUpdate::State::READY && !Update.active);
+        expectResult(Command::BEGIN, ResultCode::FLASH_ERROR, 0);
+        return;
+    }
+    assert(updater.state() == CanFwUpdate::State::RECEIVING);
+    if (mode == "lifecycle_timeout") {
+        Fake::now = 30000;
+        updater.poll();
+        assert(updater.state() == CanFwUpdate::State::READY && !Update.active);
+        assert(outputs.safe);  // Only the application decides when to re-enable outputs.
+        return;
+    }
+    if (mode == "lifecycle_abort") {
+        updater.handleMessage(frame(Command::ABORT));
+        assert(updater.state() == CanFwUpdate::State::READY && !Update.active);
+        assert(outputs.safe);
+        updater.setBeforeUpdateCallback(nullptr);
+        Update.beforeFlash = nullptr;
+        updater.handleMessage(frame(Command::BEGIN, {3, 0, 0, 0}));
+        assert(outputs.calls == 1);  // Callback can be removed.
+        return;
+    }
+    updater.handleMessage(frame(Command::BEGIN, {3, 0, 0, 0}));
+    assert(outputs.calls == 2 && Update.aborts == 1);
+    updater.handleMessage(frame(Command::BLOCK, {0, 0, 0, 0, 3, 0}));
+    auto data = frame(Command::DATA, {'a', 'b', 'c'});
+    data.identifier = DATA_ID_BASE + 1;
+    data.data[0] = 0;
+    Update.writeFails = mode == "write_failure";
+    updater.handleMessage(data);
+    if (Update.writeFails) {
+        assert(updater.state() == CanFwUpdate::State::READY && !Update.active);
+        expectResult(Command::DATA, ResultCode::FLASH_ERROR, 0);
+        return;
+    }
+    Update.endFails = mode == "end_failure";
+    updater.handleMessage(frame(Command::END, {0xc2, 0x41, 0x24, 0x35}));
+    if (Update.endFails) {
+        assert(updater.state() == CanFwUpdate::State::READY && !Update.active);
+        expectResult(Command::END, ResultCode::FLASH_ERROR, 3);
+    } else {
+        assert(updater.state() == CanFwUpdate::State::REBOOTING && outputs.safe);
+        Fake::now = 1000;
+        expectReboot([&] { updater.poll(); });
+    }
+}
+
+static void testBusyReplies() {
+    CanFwUpdate updater;
+    Fake::transmitResult = -1;  // Full/unavailable TX queue: every reply is dropped.
+    updater.handleMessage(frame(Command::PING));
+    assert(Fake::transmitTimeout == 0);
+    updater.handleMessage(confirm());
+    assert(Fake::transmitTimeout == 0);
+    assert(updater.state() == CanFwUpdate::State::READY && Fake::validations == 1);
+    updater.handleMessage(confirm());
+    assert(Fake::validations == 1);  // Lost CONFIRM ACK stays idempotent.
+    updater.handleMessage(frame(Command::BEGIN, {3, 0, 0, 0}));
+    assert(Fake::transmitTimeout == 0);
+    updater.handleMessage(frame(Command::BLOCK, {0, 0, 0, 0, 3, 0}));
+    assert(Fake::transmitTimeout == 0);
+    auto data = frame(Command::DATA, {'a', 'b', 'c'});
+    data.identifier = DATA_ID_BASE + 1;
+    data.data[0] = 0;
+    updater.handleMessage(data);
+    assert(Fake::transmitTimeout == 0 && Fake::replies.empty());
+    Fake::transmitResult = ESP_OK;
+    updater.handleMessage(frame(Command::BLOCK, {0, 0, 0, 0, 3, 0}));
+    expectResult(Command::BLOCK, ResultCode::BAD_OFFSET, 3);
+    assert(Update.image.size() == 3);  // Host can recover a lost DATA ACK.
+    Fake::transmitResult = -1;
+    updater.handleMessage(frame(Command::END, {0xc2, 0x41, 0x24, 0x35}));
+    assert(Fake::transmitTimeout == 0);
+    assert(updater.state() == CanFwUpdate::State::REBOOTING);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     assert(verifyRollbackLater());
@@ -153,6 +269,10 @@ int main(int argc, char** argv) {
     else if (mode == "late_confirm") testDeadline(true, false);
     else if (mode == "rollback_error") testDeadline(false, true);
     else if (mode == "pending") testPendingRejectsTransfer();
+    else if (mode == "busy_replies") testBusyReplies();
+    else if (mode == "lifecycle" || mode == "lifecycle_timeout" || mode == "lifecycle_abort" ||
+             mode == "begin_failure" || mode == "write_failure" || mode == "end_failure")
+        testLifecycle(mode);
     else if (mode == "watchdog") {
         CanFwUpdate updater;
         updater.poll(); updater.poll();

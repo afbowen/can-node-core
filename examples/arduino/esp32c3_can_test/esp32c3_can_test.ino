@@ -1,16 +1,19 @@
 #include <Arduino.h>
 #include <CanFwUpdate.h>
 #include <fw_build_metadata.h>  // Generated from the consuming project's Git repository.
+#include "board_config.h"
 
-// Match these GPIOs to your board/transceiver wiring.
-constexpr gpio_num_t CAN_TX = GPIO_NUM_2;
-constexpr gpio_num_t CAN_RX = GPIO_NUM_3;
 constexpr uint8_t NODE_ID = 1;
 constexpr uint16_t NODE_TYPE = 1;  // Application type, shared across processor types.
 constexpr char VERSION[] = "v4";
 
 
 CanFwUpdate updater(NODE_ID);
+
+void prepareForUpdate(void*) {
+    // This reference board has no application outputs. In a consuming application,
+    // drive every output to its safe state here, before flash operations can block.
+}
 
 /////////////
 // HELPERS //
@@ -44,11 +47,12 @@ bool initCAN() {
 
 void setup() {
 
-    // Pulling GPIO 21 low to disable transceiver standby (active)
-    // The board used for this test has GPIO 21 tied to the CAN transceiver's standby pin; it
-    // defaults to standby unless pulled low by the MCU for ultra-low-power sleep.
-    pinMode(21, OUTPUT);
-    digitalWrite(21, LOW);
+    if (CAN_STANDBY_PIN >= 0) {
+        digitalWrite(CAN_STANDBY_PIN, CAN_STANDBY_RUN_LEVEL);
+        pinMode(CAN_STANDBY_PIN, OUTPUT);
+    }
+
+    updater.setBeforeUpdateCallback(prepareForUpdate);
 
     Serial.begin(115200);
     delay(300);
@@ -71,12 +75,14 @@ void loop() {
     twai_message_t msg;
     bool idle = true;
 
-    while (twai_receive(&msg, 0) == ESP_OK) {
+    // Bound RX work so application timers and the updater watchdog get serviced.
+    for (unsigned received = 0; received < 32 && twai_receive(&msg, 0) == ESP_OK; ++received) {
         idle = false;
         if (!updater.handleMessage(msg)) {
-            Serial.printf("App CAN RX: 0x%03lX [%d]\r\n",
-                          (unsigned long)msg.identifier,
-                          msg.data_length_code);
+            if (updater.state() == CanFwUpdate::State::READY) {
+                // Handle application commands here. After an update attempt,
+                // require fresh commands before restoring application outputs.
+            }
         }
     }
 

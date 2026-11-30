@@ -16,7 +16,7 @@ class Esp32HeartbeatTests(unittest.TestCase):
                             '-c', str(ROOT / 'src/CanFwHeartbeat.c'), '-o', portable], check=True)
             subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             '-I' + str(ROOT / 'tests/fakes'), '-I' + str(ROOT / 'src'),
-                            str(ROOT / 'src/CanFwUpdate.cpp'),
+                            str(ROOT / 'src/esp32/arduino/CanFwUpdate.cpp'),
                             str(ROOT / 'tests/test_esp32_heartbeat.cpp'), portable,
                             '-o', executable], check=True)
             subprocess.run([executable], check=True)

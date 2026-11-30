@@ -3,3 +3,4 @@
 *.map
 *.elf
 *build*
+.venv/

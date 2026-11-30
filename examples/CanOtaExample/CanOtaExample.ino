@@ -1,44 +1,26 @@
 #include <Arduino.h>
 #include <CanFwUpdate.h>
+#include <fw_build_metadata.h>  // Generated from the consuming project's Git repository.
 
 // Match these GPIOs to your board/transceiver wiring.
 constexpr gpio_num_t CAN_TX = GPIO_NUM_2;
 constexpr gpio_num_t CAN_RX = GPIO_NUM_3;
 constexpr uint8_t NODE_ID = 1;
+constexpr uint16_t NODE_TYPE = 1;  // Application type, shared across processor types.
 constexpr char VERSION[] = "v4";
-constexpr uint32_t HEARTBEAT_ID = 0x123;
 
 
 CanFwUpdate updater(NODE_ID);
 
-uint16_t counter = 0;
-uint32_t heartbeatCounter = 0;
-
-
 /////////////
-// HEPLERS //
+// HELPERS //
 /////////////
-
-void sendHeartbeat() {
-    twai_message_t msg = {};
-    msg.identifier = HEARTBEAT_ID;
-    msg.data_length_code = 4;
-    memcpy(msg.data, &heartbeatCounter, sizeof(heartbeatCounter));
-
-    esp_err_t err = twai_transmit(&msg, 0);
-
-    Serial.printf("Heartbeat %lu: %s\r\n",
-                  heartbeatCounter, esp_err_to_name(err));
-
-    if (err == ESP_OK) heartbeatCounter++;
-}
-
 
 bool initCAN() {
     twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX,
                                                           CAN_RX,
                                                           TWAI_MODE_NORMAL);
-    twai_timing_config_t t = TWAI_TIMING_CONFIG_1MBITS();
+    twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
     twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
     g.rx_queue_len = 64;
@@ -71,13 +53,26 @@ void setup() {
     Serial.begin(115200);
     delay(300);
     Serial.printf("CAN OTA example: %s\r\n", VERSION);
-    Serial.printf("CAN: %s\r\n", initCAN() ? "ready" : "init failed");
+    if (!initCAN()) {
+        Serial.println("CAN initialization failed; resetting without confirming firmware");
+        delay(1000);
+        ESP.restart();
+        return;
+    }
+
+    updater.enableHeartbeat(NODE_TYPE, FW_GIT_HASH, FW_GIT_DIRTY);
+
+    // Complete application self-checks before entering loop(). The uploader
+    // verifies CAN communication and confirms this boot; do not self-confirm.
+    Serial.println("CAN ready; firmware confirmation is managed by the uploader");
 }
 
 void loop() {
     twai_message_t msg;
+    bool idle = true;
 
     while (twai_receive(&msg, 0) == ESP_OK) {
+        idle = false;
         if (!updater.handleMessage(msg)) {
             Serial.printf("App CAN RX: 0x%03lX [%d]\r\n",
                           (unsigned long)msg.identifier,
@@ -85,17 +80,15 @@ void loop() {
         }
     }
 
-    updater.poll();
-
-
     // ATTENTION - Existing application logic runs here.
+    // Also set idle = false when application CAN transmission is pending.
 
+    updater.poll(idle);
 
     // Printing purely for this demo
-    static uint32_t lastHeartbeat = 0;
-    if (millis() - lastHeartbeat >= 1000) {
-        lastHeartbeat = millis();
-        sendHeartbeat();
+    static uint32_t lastPrint = 0;
+    if (millis() - lastPrint >= 1000) {
+        lastPrint = millis();
         Serial.printf("CAN OTA example: %s\r\n", VERSION);
     }
     delay(1);

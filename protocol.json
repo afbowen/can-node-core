@@ -9,9 +9,11 @@
         "BLOCK": "0x82",
         "DATA" : "0x83",
         "END"  : "0x84",
-        "ABORT": "0x85"
+        "ABORT": "0x85",
+        "PING": "0x86",
+        "CONFIRM": "0x87"
     },
-    "statuses": {
+    "result_codes": {
         "OK"          : 0,
         "BAD_STATE"   : 1,
         "BAD_OFFSET"  : 2,
@@ -19,5 +21,6 @@
         "CRC_ERROR"   : 4,
         "BAD_SEQUENCE": 5
     },
-    "block_size": 224
+    "block_size": 224,
+    "confirmation_timeout_ms": 120000
 }

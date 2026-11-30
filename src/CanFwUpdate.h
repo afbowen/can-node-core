@@ -8,17 +8,20 @@
 class CanFwUpdate {
     public:
         CanFwUpdate(uint8_t node_id = 1);
-        void poll();   // Call frequently from loop()
+        // Call frequently after RX/application TX; feeds the watchdog.
+        void poll(bool idle = true);   // false drops a due heartbeat
         bool handleMessage(const twai_message_t& msg);
-        bool confirmFirmware();
+        bool confirmFirmware();  // CONFIRM handler; applications leave validation to the host
+        bool enableHeartbeat(uint16_t nodeType, uint32_t revision, bool dirty = false);
 
     private:
 
         using Command = CanFwUpdateProtocol::Command;
-        using Status  = CanFwUpdateProtocol::Status;
+        using ResultCode = CanFwUpdateProtocol::ResultCode;
 
         static constexpr uint16_t kBlockBytes = CanFwUpdateProtocol::BLOCK_SIZE;
-        static constexpr uint32_t kSessionTimeoutMs = 10000;  // Time allowed between messages from the update client
+        // Exceeds the uploader's default block retry budget (5 attempts, 3 seconds each).
+        static constexpr uint32_t kSessionTimeoutMs = 30000;
 
         enum class State : uint8_t {
             READY,
@@ -40,18 +43,30 @@ class CanFwUpdate {
             uint8_t  nextSeq = 0;         // Expected sequence number of the next CAN data frame
             uint32_t lastActivityMs = 0;  // Time of the last accepted transfer activity
             uint32_t rebootAtMs = 0;      // Scheduled reboot time after a successful update
-            uint32_t pendingSinceMs = 0;  // Time the new firmware entered pending validation
         };
 
         StatusData status_;                    // Runtime status for this updater instance
         uint8_t node_id_;                  // CAN node identifier
         uint8_t block_[kBlockBytes] = {};  // Temporary storage for one firmware data block
 
+        struct HeartbeatData {
+            bool enabled = false;
+            uint16_t nodeType = 0;
+            uint32_t revision = 0;
+            uint32_t lastMs = 0;
+            uint8_t flags = 0;
+            uint8_t counter = 0;
+        } heartbeat_;
+
         void initializeState();
+        void checkConfirmationDeadline();
+        void publish_ping();
+        void publishHeartbeat(bool idle);
 
         void process_command(const twai_message_t& m);
         void process_data(   const twai_message_t& m);
-        void publish_status(Command cmd, Status status);
+        void publish_status(Command cmd, ResultCode result);
+        void publish_confirmation(ResultCode result);
         bool beginUpdate(uint32_t imageSize);
         void abortUpdate();
         static uint32_t read32(const uint8_t *p);

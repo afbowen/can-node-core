@@ -240,6 +240,9 @@ merged image, bootloader, or partition table binary:
 
 By default the uploader checks the new boot once before confirming it. To observe
 CAN reachability for ten seconds before confirmation, add `--verify-seconds 10`.
+The uploader announces this check and counts down the time remaining before confirmation.
+Use `--verify-seconds 0` to skip the extra observation delay while retaining the new-boot
+check and confirmation.
 Alternatively, `--verify-reflash` observes for 1.5 times the measured transfer
 duration. Verification must fit inside the 120-second boot confirmation window.
 

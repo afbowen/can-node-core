@@ -42,15 +42,17 @@ class _Progress:
 
         if self.status.state == SessionState.TRANSFERRING and self.status.completed:
             eta = f"{elapsed * (self.total - self.status.completed) / self.status.completed:.1f}s"
-        elif self.status.state == SessionState.VERIFYING:
-            remaining = self.status.verification_duration - (now - self.status.verification_started)
-            eta = f"{max(0, remaining):.1f}s"
-
         line = (
             f"{self.phase} [{bar}] {fraction:6.1%} "
             f"{self.status.completed}/{self.total} bytes | "
             f"{elapsed:.1f}s elapsed | ETA {eta}"
         )
+        if self.status.state == SessionState.VERIFYING:
+            remaining = self.status.verification_duration - (now - self.status.verification_started)
+            line = (
+                f"{self.phase} | {max(0, remaining):.1f}s remaining before confirmation | "
+                f"{elapsed:.1f}s elapsed"
+            )
         print("\r" + line.ljust(self.width), end="", flush=True, file=sys.stderr)
         self.width = len(line)
 
@@ -286,9 +288,17 @@ class FlashSession:
 
     def verify(self):
         self.status.verification_started = time.monotonic()
-        self.set_phase(f"Verifying ({self.status.verification_duration:.1f}s)")
-        deadline = self.status.verification_started + self.status.verification_duration
         # The PING in wait_for_boot is sufficient for the default zero-duration check.
+        if not self.status.verification_duration:
+            self.progress.message(
+                "Transfer complete. New firmware answered over CAN; "
+                "confirming without an observation delay.")
+            return
+        self.set_phase("Checking new firmware over CAN")
+        self.progress.message(
+            "Transfer complete. Checking new firmware over CAN for "
+            f"{self.status.verification_duration:g}s before confirmation.")
+        deadline = self.status.verification_started + self.status.verification_duration
         while time.monotonic() < deadline:
             self.check_confirmation_budget()
             boot = self.ping()
@@ -340,7 +350,7 @@ def main():
     verification.add_argument("--verify-reflash", action="store_true",
                               help="PING for 1.5 times the measured transfer duration before confirming")
     verification.add_argument("--verify-seconds", type=float, metavar="N",
-                              help="PING for N seconds before confirming (default: one PING)")
+                              help="PING for N seconds before confirming; 0 skips the observation delay (default: one PING)")
     args = p.parse_args()
     if args.verify_seconds is not None and (
             not math.isfinite(args.verify_seconds) or args.verify_seconds < 0 or

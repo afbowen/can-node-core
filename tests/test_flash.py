@@ -220,6 +220,20 @@ class SessionTests(unittest.TestCase):
         self.run_session(verify_seconds=2)
         self.assertGreaterEqual(self.clock.now - self.session.status.verification_started, 2)
         self.assertGreater(self.target.old_pending_pings, 2)
+        output = self.stderr.getvalue()
+        self.assertIn('Transfer complete. Checking new firmware over CAN for 2s', output)
+        lines = [line for line in output.split('\r')
+                 if line.startswith('Checking new firmware over CAN |')]
+        self.assertTrue(any('2.0s remaining before confirmation' in line for line in lines))
+        self.assertTrue(any('1.5s remaining before confirmation' in line for line in lines))
+        self.assertTrue(all('bytes' not in line and '[###' not in line for line in lines))
+
+    def test_zero_verification_period_still_checks_boot_and_confirms(self):
+        self.run_session(verify_seconds=0)
+        self.assertEqual(self.target.old_pending_pings, 1)
+        self.assertEqual(self.target.command_count(Command.CONFIRM), 1)
+        self.assertFalse(self.target.pending)
+        self.assertIn('confirming without an observation delay', self.stderr.getvalue())
 
     def test_reflash_period_measured_from_transfer(self):
         self.run_session(verify_reflash=True)

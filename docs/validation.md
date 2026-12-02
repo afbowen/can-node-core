@@ -44,8 +44,11 @@ IDLE -> TRANSFERRING -> WAITING_FOR_BOOT -> VERIFYING -> CONFIRMING -> COMPLETE
                                  Any error or cancellation -> FAILED
 ```
 
-The progress bar continues to show elapsed time through boot and verification. During transfer,
-bytes advance only after acknowledgment. Verification shows its remaining observation time.
+During transfer, the progress bar advances only after acknowledgment. After the new boot
+answers, the uploader announces that transfer is complete and it is checking CAN responses
+before confirmation. A separate countdown shows the remaining observation time, replacing
+the completed transfer bar. Omit verification options or pass `--verify-seconds 0` to confirm
+after the initial new-boot check without an additional observation delay.
 A lost block ACK is recovered by querying the block offset again. DATA ACK waits are three
 seconds, shorter than the target's 30-second inactivity timeout. A lost END ACK is recovered
 only if the client finds a different, pending boot and successfully confirms it.
